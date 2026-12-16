@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0f">
+<meta name="description" content="ChatForge for Android: a light AI chat app by A.R.J. Bring your own API key, attach photos and documents, and chat with streaming replies.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src https: http:; font-src 'self'; base-uri 'none'; form-action 'none'">
+<title>ChatForge</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#composerInput">Skip to message box</a>
+<div id="app">
+  <div id="scrim" hidden></div>
+  <aside id="drawer" aria-label="Conversations and menu" aria-hidden="true">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true"><img src="icon-192.png" alt="" width="44" height="44"></span>
+      <span class="brand-text"><strong>Chat<em>Forge</em></strong><small>FORGE · A.R.J</small></span>
+      <button id="drawerClose" class="icon-btn" type="button" aria-label="Close menu">✕</button>
+    </div>
+    <button id="newChatBtn" class="primary-btn wide" type="button">+ New chat</button>
+    <label class="search-box">
+      <span class="sr-only">Search conversations</span>
+      <input id="searchInput" type="search" lang="en" dir="ltr" placeholder="Search chats" autocomplete="off">
+    </label>
+    <div id="folderBar" aria-label="Conversation folders"></div>
+    <nav id="chatList" aria-label="Conversation history"></nav>
+    <div class="drawer-foot">
+      <button id="lockNowBtn" class="menu-btn" type="button" hidden>🔒&ensp;Lock now</button>
+      <button id="settingsBtn" class="menu-btn" type="button">⚙&ensp;Settings &amp; API key</button>
+      <button id="guideBtn" class="menu-btn" type="button">?&ensp;User guide</button>
+      <button id="aboutBtn" class="menu-btn" type="button">◆&ensp;About &amp; Pro</button>
+      <p class="foot-note">Android · Your key, your chats<br>History stays on this phone</p>
+    </div>
+  </aside>
+
+  <main id="main">
+    <header id="topbar">
+      <button id="menuBtn" class="icon-btn" type="button" aria-label="Open menu">☰</button>
+      <div class="top-title">
+        <h1 id="chatTitle">ChatForge</h1>
+        <button id="modelBtn" class="model-btn" type="button" aria-label="Provider and model settings"></button>
+      </div>
+      <button id="newChatTopBtn" class="icon-btn" type="button" aria-label="New chat">＋</button>
+    </header>
+
+    <section id="messages" aria-label="Messages" aria-live="off"></section>
+
+    <div id="pendingBar" hidden></div>
+    <form id="composer" autocomplete="off">
+      <button id="attachBtn" class="icon-btn attach-btn" type="button" aria-label="Attach a photo or document">＋</button>
+      <input id="fileInput" type="file" multiple hidden
+        accept="image/*,.pdf,.txt,.md,.markdown,.csv,.tsv,.json,.log,.xml,.html,.htm,.yaml,.yml,.ini,.rtf,application/pdf,text/plain">
+      <label class="sr-only" for="composerInput">Message</label>
+      <textarea id="composerInput" lang="en" dir="ltr" rows="1" maxlength="100000"
+        placeholder="Message…"></textarea>
+      <button id="sendBtn" class="send-btn" type="submit" aria-label="Send message">↑</button>
+      <button id="stopBtn" class="send-btn stop" type="button" aria-label="Stop reply" hidden>■</button>
+    </form>
+    <p id="composerHint">ChatForge sends your message to the provider you chose, using your own API key.</p>
+  </main>
+</div>
+
+<div id="lockOverlay" hidden role="dialog" aria-modal="true" aria-labelledby="lockTitle">
+  <div class="lock-orb orb-a" aria-hidden="true"></div><div class="lock-orb orb-b" aria-hidden="true"></div>
+  <div class="lock-card">
+    <div class="lock-badge" aria-hidden="true"><span class="lock-ring"></span><span class="lock-shackle"></span><span class="lock-body">◆</span></div>
+    <h2 id="lockTitle">ChatForge is locked</h2>
+    <p id="lockSubtitle">Enter your PIN to unlock your chats.</p>
+    <div id="lockDots" aria-hidden="true"></div>
+    <form id="lockForm" autocomplete="off">
+      <label class="sr-only" for="lockSecret">PIN or password</label>
+      <input id="lockSecret" lang="en" dir="ltr" autocomplete="current-password" placeholder="PIN">
+      <button id="lockUnlockBtn" class="primary-btn wide" type="submit">Unlock</button>
+    </form>
+    <div id="lockKeypad" aria-label="PIN keypad"></div>
+    <p id="lockError" role="alert"></p>
+    <button id="lockForgotBtn" class="lock-forgot" type="button">Forgot it? Erase locked data</button>
+  </div>
+</div>
+<div id="sheetRoot"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="core.js"></script>
+<script src="guide.js"></script>
+<script src="locale-en.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

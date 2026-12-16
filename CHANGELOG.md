@@ -1,0 +1,16 @@
+# Changelog
+
+## 1.1.0
+
+- OpenAI preset with the official API address, separate from custom OpenAI-compatible servers; existing custom servers migrate automatically.
+- Conversation folders: create, rename, delete, filter, move chats, and start chats inside a folder.
+- PIN or password app lock with animated unlock screen, auto-lock, failed-attempt delay, and AES-GCM encrypted on-device storage (PBKDF2-HMAC-SHA-256).
+
+## 1.0.0
+
+- First release: light Android AI chat by A.R.J.
+- Bring your own API key: OpenAI-compatible, Anthropic, Google Gemini, and Ollama (local) providers with streaming replies.
+- Photo, PDF, and text-document attachments (up to 5 per message), with on-device photo resizing.
+- Searchable on-device history with pinning, renaming, Markdown export, and backup export/import (backups never contain API keys).
+- System prompt, temperature, and max reply length controls; model loading and connection testing.
+- Complete in-app user guide, FORGE visual identity, and polished motion with reduced-motion support.

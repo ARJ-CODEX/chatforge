@@ -1,0 +1,1112 @@
+/* ChatForge app. Copyright (c) A.R.J. All rights reserved.
+   Lite AI chat only, bring your own API key. */
+(function () {
+  "use strict";
+  const Core = window.ChatForgeCore;
+  const $ = (s) => document.querySelector(s);
+  const els = {
+    drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"),
+    search: $("#searchInput"), messages: $("#messages"), title: $("#chatTitle"),
+    modelBtn: $("#modelBtn"), composer: $("#composer"), input: $("#composerInput"),
+    send: $("#sendBtn"), stop: $("#stopBtn"), attach: $("#attachBtn"),
+    file: $("#fileInput"), pending: $("#pendingBar"), sheetRoot: $("#sheetRoot"),
+    toast: $("#toast"), folderBar: $("#folderBar"), lockOverlay: $("#lockOverlay"),
+    lockSecret: $("#lockSecret"), lockError: $("#lockError"), lockDots: $("#lockDots"),
+    lockKeypad: $("#lockKeypad"), lockSubtitle: $("#lockSubtitle"),
+    lockUnlockBtn: $("#lockUnlockBtn"), lockNowBtn: $("#lockNowBtn")
+  };
+  const STORE_KEY = "chatforge.v1";
+  let state = Core.defaultState();
+  let lockEnvelope = null, lockKey = null, locked = false;
+  let selectedFolder = "all", autoLockTimer = 0, saveQueue = Promise.resolve();
+  let pendingAttachments = [];
+  let streaming = null; // {controller, nativeId, convId, msgId}
+  let toastTimer = 0, saveTimer = 0, panelOpen = false, sheetTimer = 0, drawerTimer = 0;
+  const seenMsgIds = new Set(), seenChatIds = new Set();
+
+  function load() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (!raw) return { state: Core.defaultState(), envelope: null };
+      const parsed = JSON.parse(raw);
+      if (Core.isLockEnvelope(parsed)) return { state: null, envelope: parsed };
+      return { state: Core.normalizeState(parsed), envelope: null };
+    } catch (e) { /* corrupted storage falls back to a clean state */ }
+    return { state: Core.defaultState(), envelope: null };
+  }
+  async function persist() {
+    /* Plain storage writes synchronously for durability on pagehide/reload;
+       encrypted storage must await WebCrypto. */
+    const writeOnce = async () => {
+      if (lockEnvelope) {
+        if (!lockKey) return;
+        const enc = await Core.encryptWithKey(lockKey, JSON.stringify(state));
+        lockEnvelope = { ...lockEnvelope, iv: enc.iv, data: enc.data };
+        localStorage.setItem(STORE_KEY, JSON.stringify(lockEnvelope));
+      } else {
+        localStorage.setItem(STORE_KEY, JSON.stringify(state));
+      }
+    };
+    try {
+      const result = writeOnce();
+      if (lockEnvelope) await result;
+      return;
+    } catch (e) { /* quota recovery below */ }
+    const holders = [];
+    for (const c of state.conversations)
+      for (const m of c.messages)
+        for (const a of m.attachments) if (a.dataUrl) holders.push({ ts: m.ts, a });
+    holders.sort((x, y) => x.ts - y.ts);
+    let stripped = 0;
+    while (holders.length) {
+      const batch = Math.max(1, Math.ceil(holders.length / 2));
+      for (let i = 0; i < batch && holders.length; i++) { holders.shift().a.dataUrl = ""; stripped++; }
+      try {
+        await writeOnce();
+        toast("Storage was full, so " + stripped + " oldest attachment cop" +
+          (stripped === 1 ? "y was" : "ies were") + " removed. Export a backup to keep chats.");
+        return;
+      } catch (e) { /* strip more */ }
+    }
+    toast("Could not save on this phone. Export a backup from Settings.");
+  }
+  function save(immediate) {
+    const run = () => {
+      if (!lockEnvelope) { persist(); return Promise.resolve(); }
+      saveQueue = saveQueue.then(persist, persist); return saveQueue;
+    };
+    if (immediate) { clearTimeout(saveTimer); return run(); }
+    clearTimeout(saveTimer); saveTimer = setTimeout(run, 250);
+    return saveQueue;
+  }
+  function toast(text) {
+    els.toast.textContent = text;
+    els.toast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => els.toast.classList.remove("show"), 3600);
+  }
+  const esc = Core.escapeHtml;
+  function activeConv() {
+    return state.conversations.find((c) => c.id === state.activeId) || null;
+  }
+  function ensureConv() {
+    let conv = activeConv();
+    if (!conv) {
+      conv = Core.newConversation(Date.now(), selectedFolder !== "all" && selectedFolder !== "unfiled" ? selectedFolder : "");
+      state.conversations.unshift(conv);
+      state.activeId = conv.id;
+    }
+    return conv;
+  }
+  function providerLabel() {
+    const s = state.settings, cfg = s.providers[s.provider];
+    return Core.PROVIDERS[s.provider].label + " · " + cfg.model + "  ▾";
+  }
+  function hasKey() {
+    const s = state.settings;
+    return !Core.PROVIDERS[s.provider].needsKey || !!s.providers[s.provider].apiKey;
+  }
+
+
+  /* ---------------- App lock ---------------- */
+  function updateLockDots() {
+    if (!lockEnvelope || lockEnvelope.kind !== "pin") { els.lockDots.innerHTML = ""; return; }
+    const n = els.lockSecret.value.length;
+    els.lockDots.innerHTML = Array.from({ length: Math.max(4, n) }, (_, i) =>
+      '<i class="' + (i < n ? "filled" : "") + '"></i>').join("");
+  }
+  function showLock() {
+    if (!lockEnvelope) return;
+    locked = true;
+    const pin = lockEnvelope.kind === "pin";
+    els.lockSubtitle.textContent = pin ? "Enter your PIN to unlock your chats."
+      : "Enter your password to unlock your chats.";
+    els.lockSecret.value = "";
+    els.lockSecret.type = pin ? "password" : "password";
+    els.lockSecret.inputMode = pin ? "numeric" : "text";
+    els.lockSecret.placeholder = pin ? "PIN" : "Password";
+    els.lockSecret.maxLength = pin ? 8 : 128;
+    els.lockError.textContent = "";
+    els.lockKeypad.innerHTML = pin ? ["1","2","3","4","5","6","7","8","9","","0","⌫"].map((k) =>
+      k ? '<button type="button" data-key="' + k + '" aria-label="' + (k === "⌫" ? "Delete" : "Digit " + k) + '">' + k + "</button>" : "<span></span>").join("") : "";
+    els.lockKeypad.hidden = !pin;
+    els.lockOverlay.hidden = false;
+    requestAnimationFrame(() => els.lockOverlay.classList.add("show"));
+    updateLockDots();
+    setTimeout(() => els.lockSecret.focus(), 120);
+  }
+  function hideLock() {
+    locked = false;
+    els.lockOverlay.classList.add("unlocked");
+    setTimeout(() => {
+      els.lockOverlay.hidden = true;
+      els.lockOverlay.classList.remove("show", "unlocked");
+      els.lockSecret.value = "";
+    }, 420);
+  }
+  async function lockNow() {
+    if (!lockEnvelope || locked) return;
+    if (streaming) els.stop.click();
+    await save(true);
+    closeSheet(true); closeDrawer();
+    state = Core.defaultState();
+    pendingAttachments = []; renderPending();
+    els.chatList.innerHTML = ""; els.folderBar.innerHTML = "";
+    els.messages.innerHTML = ""; els.title.textContent = "ChatForge";
+    els.modelBtn.textContent = ""; els.input.value = "";
+    lockKey = null;
+    showLock();
+  }
+  function scheduleAutoLock() {
+    clearTimeout(autoLockTimer);
+    if (!lockEnvelope || locked) return;
+    const mins = lockEnvelope.autoLockMinutes;
+    if (mins === -1) return;
+    if (mins === 0) return; /* lock on hide, handled in visibilitychange */
+    autoLockTimer = setTimeout(lockNow, mins * 60000);
+  }
+  for (const evName of ["pointerdown", "keydown", "touchstart"])
+    document.addEventListener(evName, () => { if (!locked) scheduleAutoLock(); }, { passive: true });
+  els.lockSecret.addEventListener("input", () => {
+    if (lockEnvelope && lockEnvelope.kind === "pin")
+      els.lockSecret.value = Core.normalizeDigits(els.lockSecret.value).replace(/\D/g, "").slice(0, 8);
+    updateLockDots();
+  });
+  els.lockKeypad.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-key]");
+    if (!btn) return;
+    if (btn.dataset.key === "⌫") els.lockSecret.value = els.lockSecret.value.slice(0, -1);
+    else if (els.lockSecret.value.length < 8) els.lockSecret.value += btn.dataset.key;
+    updateLockDots();
+    els.lockSecret.focus();
+  });
+  $("#lockForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!lockEnvelope || els.lockUnlockBtn.disabled) return;
+    const until = Number(lockEnvelope.lockedUntil || 0);
+    if (until > Date.now()) {
+      els.lockError.textContent = "Too many tries. Wait " +
+        Math.ceil((until - Date.now()) / 1000) + " seconds.";
+      return;
+    }
+    els.lockUnlockBtn.disabled = true;
+    els.lockUnlockBtn.textContent = "Unlocking…";
+    try {
+      const result = await Core.unlockEnvelope(lockEnvelope, els.lockSecret.value);
+      lockKey = result.key;
+      state = Core.normalizeState(JSON.parse(result.plaintext));
+      lockEnvelope.failedAttempts = 0; lockEnvelope.lockedUntil = 0;
+      if (!state.conversations.length) ensureConv();
+      selectedFolder = "all";
+      hideLock(); renderAll(); autosize(); updateSend(); scheduleAutoLock();
+      save(true);
+    } catch (e) {
+      lockEnvelope.failedAttempts = Number(lockEnvelope.failedAttempts || 0) + 1;
+      if (lockEnvelope.failedAttempts >= 5) {
+        const delay = Math.min(300, 15 * Math.pow(2, lockEnvelope.failedAttempts - 5));
+        lockEnvelope.lockedUntil = Date.now() + delay * 1000;
+        els.lockError.textContent = "Too many tries. Wait " + delay + " seconds.";
+      } else {
+        els.lockError.textContent = e.message || "Incorrect secret. Try again.";
+      }
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(lockEnvelope)); } catch (err) {}
+      els.lockOverlay.classList.remove("shake");
+      void els.lockOverlay.offsetWidth;
+      els.lockOverlay.classList.add("shake");
+      els.lockSecret.select();
+    } finally {
+      els.lockUnlockBtn.disabled = false;
+      els.lockUnlockBtn.textContent = "Unlock";
+    }
+  });
+  $("#lockForgotBtn").addEventListener("click", () => {
+    if (!window.confirm("Erase all locked ChatForge data on this phone? Chats and API keys cannot be recovered without the PIN or password."))
+      return;
+    try { localStorage.removeItem(STORE_KEY); } catch (e) {}
+    lockEnvelope = null; lockKey = null; state = Core.defaultState();
+    ensureConv(); hideLock(); renderAll();
+    toast("Locked data erased.");
+  });
+
+  /* ---------------- Drawer / history ---------------- */
+  function openDrawer() {
+    clearTimeout(drawerTimer);
+    els.drawer.classList.add("open");
+    els.drawer.setAttribute("aria-hidden", "false");
+    els.scrim.hidden = false;
+    requestAnimationFrame(() => els.scrim.classList.add("show"));
+    pushPanel();
+  }
+  function closeDrawer() {
+    els.drawer.classList.remove("open");
+    els.drawer.setAttribute("aria-hidden", "true");
+    els.scrim.classList.remove("show");
+    drawerTimer = setTimeout(() => { if (!els.drawer.classList.contains("open")) els.scrim.hidden = true; }, 280);
+  }
+  function pushPanel() {
+    if (!panelOpen) { panelOpen = true; try { history.pushState({ panel: 1 }, ""); } catch (e) {} }
+  }
+  window.addEventListener("popstate", () => {
+    panelOpen = false;
+    closeSheet(true); closeDrawer();
+  });
+
+  function renderFolders() {
+    const counts = Core.folderCounts(state);
+    const chip = (id, label, count) =>
+      '<button type="button" class="folder-chip' + (selectedFolder === id ? " active" : "") +
+      '" data-folder="' + esc(id) + '" aria-pressed="' + (selectedFolder === id) + '">' +
+      '<span>' + esc(label) + '</span><small>' + count + "</small></button>";
+    els.folderBar.innerHTML =
+      chip("all", "All chats", counts.all) + chip("unfiled", "Unfiled", counts.unfiled) +
+      state.folders.map((f) => chip(f.id, "▸ " + f.name, counts[f.id] || 0)).join("") +
+      '<button type="button" class="folder-chip add" data-folder-add="1" aria-label="Create folder">＋ Folder</button>' +
+      (state.folders.length ? '<button type="button" class="folder-chip manage" data-folder-manage="1" aria-label="Manage folders">⋯</button>' : "");
+  }
+  els.folderBar.addEventListener("click", (ev) => {
+    if (ev.target.closest("[data-folder-add]")) { folderNameSheet(null); return; }
+    if (ev.target.closest("[data-folder-manage]")) { manageFolders(); return; }
+    const chip = ev.target.closest("[data-folder]");
+    if (!chip) return;
+    selectedFolder = chip.dataset.folder;
+    renderFolders(); renderChatList();
+  });
+  function folderNameSheet(folder) {
+    openSheet(folder ? "Rename folder" : "New folder", `
+      <div class="field"><label for="folderName">Folder name</label>
+      <input id="folderName" type="text" lang="en" dir="ltr" maxlength="60"
+        placeholder="Example: Work" value="${folder ? esc(folder.name) : ""}"></div>
+      <div class="btn-row"><button class="primary-btn" data-x="save">${folder ? "Save folder" : "Create folder"}</button></div>`, (root) => {
+      const input = root.querySelector("#folderName");
+      input.focus(); input.select();
+      root.querySelector("[data-x=save]").addEventListener("click", () => {
+        const name = input.value.trim().slice(0, 60);
+        if (!name) { toast("Enter a folder name."); return; }
+        if (folder) { folder.name = name; folder.updatedAt = Date.now(); }
+        else {
+          const created = Core.newFolder(name);
+          state.folders.push(created); selectedFolder = created.id;
+        }
+        save(true); closeSheet(); renderFolders(); renderChatList();
+        toast(folder ? "Folder renamed." : "Folder created.");
+      });
+    });
+  }
+  function manageFolders() {
+    openSheet("Folders", '<div class="btn-row column">' +
+      state.folders.map((f) =>
+        '<button class="ghost-btn folder-manage-row" data-folder-id="' + esc(f.id) + '">' +
+        esc(f.name) + " · " + (Core.folderCounts(state)[f.id] || 0) + " chats</button>").join("") +
+      '</div><p class="muted">Tap a folder to rename or delete it. Deleting a folder keeps its chats in Unfiled.</p>', (root) => {
+      root.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("[data-folder-id]");
+        if (!btn) return;
+        const folder = state.folders.find((f) => f.id === btn.dataset.folderId);
+        if (!folder) return;
+        openSheet(folder.name, `
+          <div class="btn-row column">
+            <button class="ghost-btn" data-x="rename">Rename folder</button>
+            <button class="ghost-btn" data-x="newchat">New chat in this folder</button>
+            <button class="ghost-btn danger" data-x="delete">Delete folder (keep chats)</button>
+          </div>`, (inner) => {
+          inner.addEventListener("click", (e2) => {
+            const act = e2.target.closest("[data-x]")?.dataset.x;
+            if (act === "rename") folderNameSheet(folder);
+            if (act === "newchat") { selectedFolder = folder.id; closeSheet(); newChat(); }
+            if (act === "delete") confirmSheet("Delete folder?",
+              "“" + folder.name + "” will be deleted. Its chats stay in Unfiled.", "Delete folder", () => {
+                state.folders = state.folders.filter((f) => f.id !== folder.id);
+                for (const c of state.conversations) if (c.folderId === folder.id) c.folderId = "";
+                if (selectedFolder === folder.id) selectedFolder = "all";
+                save(true); renderFolders(); renderChatList(); toast("Folder deleted.");
+              });
+          });
+        });
+      });
+    });
+  }
+  function moveChatSheet(conv) {
+    const row = (id, label) =>
+      '<button class="ghost-btn folder-manage-row" data-move="' + esc(id) + '">' +
+      ((conv.folderId || "unfiled") === id ? "✓ " : "") + esc(label) + "</button>";
+    openSheet("Move to folder", '<div class="btn-row column">' + row("unfiled", "Unfiled") +
+      state.folders.map((f) => row(f.id, f.name)).join("") +
+      '</div><div class="btn-row"><button class="ghost-btn" data-x="new">＋ New folder</button></div>', (root) => {
+      root.addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-x=new]")) { folderNameSheet(null); return; }
+        const btn = ev.target.closest("[data-move]");
+        if (!btn) return;
+        conv.folderId = btn.dataset.move === "unfiled" ? "" : btn.dataset.move;
+        conv.updatedAt = Date.now();
+        save(true); closeSheet(); renderFolders(); renderChatList();
+        toast("Chat moved.");
+      });
+    });
+  }
+  function renderChatList() {
+    const list = Core.searchConversations(state.conversations, els.search.value, selectedFolder);
+    if (!list.length) {
+      els.chatList.innerHTML = '<p class="empty-note">' +
+        (els.search.value ? "No chats match your search." : selectedFolder !== "all" ? "No chats in this folder yet." : "No chats yet. Start a new chat.") + "</p>";
+      return;
+    }
+    els.chatList.innerHTML = list.map((c) => {
+      const last = c.messages[c.messages.length - 1];
+      const sub = last ? last.content.replace(/\s+/g, " ").slice(0, 70) : Core.formatDate(c.updatedAt);
+      const enter = seenChatIds.has(c.id) ? "" : " enter"; seenChatIds.add(c.id);
+      return '<div class="chat-row' + enter + (c.id === state.activeId ? " active" : "") + '" data-id="' + esc(c.id) + '">' +
+        '<button type="button" class="grow chat-open" data-act="open" aria-label="Open chat ' + esc(c.title) + '">' +
+        '<span class="t">' + (c.pinned ? '<span class="pin">◆ </span>' : "") + esc(c.title) + "</span>" +
+        '<span class="s">' + esc(sub || "Empty chat") + "</span></button>" +
+        '<span class="row-actions">' +
+        '<button type="button" data-act="menu" aria-label="Chat options for ' + esc(c.title) + '">⋯</button>' +
+        "</span></div>";
+    }).join("");
+  }
+  els.chatList.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-act]");
+    const row = ev.target.closest(".chat-row");
+    if (!row) return;
+    const conv = state.conversations.find((c) => c.id === row.dataset.id);
+    if (!conv) return;
+    if (btn && btn.dataset.act === "menu") { chatOptions(conv); return; }
+    state.activeId = conv.id; save(); renderAll(); closeDrawer();
+  });
+  els.search.addEventListener("input", renderChatList);
+
+  function chatOptions(conv) {
+    openSheet(conv.title, `
+      <div class="btn-row column">
+        <button class="ghost-btn" data-x="pin">${conv.pinned ? "Unpin chat" : "Pin chat"}</button>
+        <button class="ghost-btn" data-x="rename">Rename chat</button>
+        <button class="ghost-btn" data-x="move">Move to folder</button>
+        <button class="ghost-btn" data-x="export">Export chat (.md)</button>
+        <button class="ghost-btn danger" data-x="delete">Delete chat</button>
+      </div>`, (root) => {
+      root.addEventListener("click", (ev) => {
+        const act = ev.target.closest("[data-x]")?.dataset.x;
+        if (!act) return;
+        if (act === "pin") { conv.pinned = !conv.pinned; conv.updatedAt = Date.now(); save(true); closeSheet(); renderChatList(); }
+        if (act === "rename") renameChat(conv);
+        if (act === "move") moveChatSheet(conv);
+        if (act === "export") { download(conv.title.replace(/[^\w -]+/g, "").trim() || "chat", ".md", Core.conversationToMarkdown(conv), "text/markdown"); closeSheet(); }
+        if (act === "delete") confirmSheet("Delete this chat?", "“" + conv.title + "” and its messages will be removed from this phone. This cannot be undone.", "Delete", () => {
+          state.conversations = state.conversations.filter((c) => c.id !== conv.id);
+          if (state.activeId === conv.id) state.activeId = state.conversations[0]?.id || "";
+          save(true); renderAll(); toast("Chat deleted.");
+        });
+      });
+    });
+  }
+  function renameChat(conv) {
+    openSheet("Rename chat", `
+      <div class="field"><label for="renameInput">Chat title</label>
+      <input id="renameInput" type="text" lang="en" dir="ltr" maxlength="90" value="${esc(conv.title)}"></div>
+      <div class="btn-row"><button class="primary-btn" data-x="save">Save title</button></div>`, (root) => {
+      const input = root.querySelector("#renameInput");
+      input.focus(); input.select();
+      root.querySelector("[data-x=save]").addEventListener("click", () => {
+        conv.title = input.value.trim().slice(0, 90) || "New chat";
+        save(true); closeSheet(); renderAll();
+      });
+    });
+  }
+  function confirmSheet(title, body, actionLabel, onConfirm) {
+    openSheet(title, `<p>${esc(body)}</p>
+      <div class="btn-row"><button class="ghost-btn" data-x="cancel">Cancel</button>
+      <button class="primary-btn" data-x="ok">${esc(actionLabel)}</button></div>`, (root) => {
+      root.querySelector("[data-x=cancel]").addEventListener("click", () => closeSheet());
+      root.querySelector("[data-x=ok]").addEventListener("click", () => { closeSheet(); onConfirm(); });
+    });
+  }
+  function download(name, ext, text, mime) {
+    const blob = new Blob([text], { type: mime + ";charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = name + ext;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  /* ---------------- Messages ---------------- */
+  const SUGGESTIONS = [
+    ["Explain simply", "Explain a topic in plain words", "Explain how rain forms, in simple words."],
+    ["Summarize a document", "Attach a file and ask for the key points", "Summarize the attached document and list the key points."],
+    ["Write a message", "Draft a polite email or note", "Write a polite email asking to move a meeting to next week."],
+    ["Describe a photo", "Attach a photo and ask about it", "Describe this photo and tell me what stands out."]
+  ];
+  function renderMessages(keepScroll) {
+    const conv = activeConv();
+    const nearBottom = els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight < 160;
+    els.title.textContent = conv && conv.messages.length ? conv.title : "ChatForge";
+    els.modelBtn.textContent = providerLabel();
+    if (!conv || !conv.messages.length) {
+      els.messages.innerHTML = `<div class="empty">
+        <img src="icon-192.png" alt="" width="92" height="92">
+        <h2>Chat<em>Forge</em></h2>
+        <p>A light chat app for your own AI provider. Add your API key, attach a photo or document if you like, and start talking.</p>
+        ${hasKey() ? "" : `<div class="setup-card"><p><strong>First step:</strong> add your API key so ChatForge can reach your provider.</p>
+          <button class="primary-btn" id="setupBtn" type="button">Add API key</button></div>`}
+        <div class="suggest spaced">${SUGGESTIONS.map((s, i) =>
+          `<button type="button" data-sug="${i}"><strong>${s[0]}</strong><span>${s[1]}</span></button>`).join("")}</div>
+      </div>`;
+      const setup = $("#setupBtn");
+      if (setup) setup.addEventListener("click", openSettings);
+      els.messages.querySelectorAll("[data-sug]").forEach((b) => b.addEventListener("click", () => {
+        els.input.value = SUGGESTIONS[Number(b.dataset.sug)][2];
+        autosize(); els.input.focus(); updateSend();
+      }));
+      return;
+    }
+    els.messages.innerHTML = conv.messages.map((m, i) => messageHtml(m, i === conv.messages.length - 1)).join("");
+    if (!keepScroll || nearBottom) els.messages.scrollTop = els.messages.scrollHeight;
+  }
+  function attachmentHtml(a) {
+    if (a.kind === "image" && a.dataUrl)
+      return `<span class="att-row"><img src="${esc(a.dataUrl)}" alt="Attached photo ${esc(a.name)}"></span>`;
+    const icon = a.kind === "pdf" ? "PDF" : a.kind === "image" ? "Photo" : "Doc";
+    return `<span class="doc-chip"><strong>${icon}</strong><span class="nm">${esc(a.name)}</span></span>`;
+  }
+  function messageHtml(m, isLast) {
+    const atts = (m.attachments || []).length
+      ? `<div class="att-row">${m.attachments.map(attachmentHtml).join("")}</div>` : "";
+    const isStreamingThis = streaming && streaming.msgId === m.id;
+    let body;
+    if (m.role === "assistant" && !m.content && isStreamingThis)
+      body = '<span class="typing" aria-label="Replying"><i></i><i></i><i></i></span>';
+    else if (m.role === "assistant")
+      body = Core.renderMarkdown(m.content) + (isStreamingThis ? '<span class="cursor-blink"></span>' : "");
+    else body = Core.renderMarkdown(m.content);
+    const meta = [`<span>${Core.formatTime(m.ts)}</span>`];
+    if (m.model) meta.push(`<span>${esc(m.model)}</span>`);
+    if (m.content) meta.push(`<button type="button" class="meta-btn" data-mact="copy" data-id="${esc(m.id)}">Copy</button>`);
+    if (m.role === "assistant" && isLast && !streaming)
+      meta.push(`<button type="button" class="meta-btn" data-mact="regen" data-id="${esc(m.id)}">Regenerate</button>`);
+    const enter = seenMsgIds.has(m.id) ? "" : " enter"; seenMsgIds.add(m.id);
+    return `<article class="msg ${m.role}${enter}${m.error ? " error" : ""}" data-id="${esc(m.id)}">
+      <div class="bubble">${atts}${body}${m.error ? `<p>${esc(m.error)}</p>` : ""}</div>
+      <div class="msg-meta">${meta.join("")}</div></article>`;
+  }
+  els.messages.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-mact]");
+    if (!btn) return;
+    const conv = activeConv(); if (!conv) return;
+    const msg = conv.messages.find((m) => m.id === btn.dataset.id);
+    if (!msg) return;
+    if (btn.dataset.mact === "copy") {
+      try { await navigator.clipboard.writeText(msg.content); toast("Copied."); }
+      catch (e) { toast("Copy is not available here."); }
+    }
+    if (btn.dataset.mact === "regen") regenerate();
+  });
+
+  /* ---------------- Composer / attachments ---------------- */
+  function autosize() {
+    els.input.style.height = "auto";
+    els.input.style.height = Math.min(170, els.input.scrollHeight) + "px";
+  }
+  function updateSend() {
+    els.send.disabled = !!streaming || (!els.input.value.trim() && !pendingAttachments.length);
+    els.send.hidden = !!streaming;
+    els.stop.hidden = !streaming;
+  }
+  els.input.addEventListener("input", () => { autosize(); updateSend(); });
+  els.input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault(); els.composer.requestSubmit();
+    }
+  });
+  els.attach.addEventListener("click", () => els.file.click());
+  els.file.addEventListener("change", async () => {
+    const files = [...els.file.files];
+    els.file.value = "";
+    for (const file of files) {
+      if (pendingAttachments.length >= Core.LIMITS.attachmentsPerMessage) {
+        toast("You can attach up to 5 files per message."); break;
+      }
+      try { pendingAttachments.push(await readAttachment(file)); }
+      catch (e) { toast(e.message || "That file could not be attached."); }
+    }
+    renderPending(); updateSend();
+  });
+  function readAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(new Error("That file could not be read."));
+      r.readAsDataURL(file);
+    });
+  }
+  async function readAttachment(file) {
+    const kind = Core.classifyFile(file.name, file.type);
+    if (kind === "unsupported")
+      throw new Error("“" + file.name + "” is not supported. Attach a photo, PDF, or text document.");
+    const cap = kind === "image" ? Core.LIMITS.imageBytes
+      : kind === "pdf" ? Core.LIMITS.pdfBytes : Core.LIMITS.documentBytes;
+    if (file.size > cap)
+      throw new Error("“" + file.name + "” is too large (limit " + Math.round(cap / 1000000) + " MB).");
+    if (kind === "document") {
+      const text = (await file.text()).slice(0, Core.LIMITS.documentTextChars);
+      if (!text.trim()) throw new Error("“" + file.name + "” appears to be empty.");
+      return Core.normalizeAttachment({ id: Core.uid("att"), kind, name: file.name,
+        mime: file.type || "text/plain", size: file.size, text });
+    }
+    if (kind === "pdf") {
+      const dataUrl = await readAsDataUrl(file);
+      if (dataUrl.length > Core.LIMITS.storedAttachmentChars)
+        throw new Error("That PDF is too large to store and send from the phone. Try a smaller PDF.");
+      return Core.normalizeAttachment({ id: Core.uid("att"), kind, name: file.name,
+        mime: "application/pdf", size: file.size, dataUrl });
+    }
+    /* Photo: resize/compress on-device (max 1568 px, JPEG) to save data. */
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = () => reject(new Error("That photo could not be opened."));
+        i.src = url;
+      });
+      const scale = Math.min(1, 1568 / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+      return Core.normalizeAttachment({ id: Core.uid("att"), kind, name: file.name,
+        mime: "image/jpeg", size: file.size, dataUrl });
+    } finally { URL.revokeObjectURL(url); }
+  }
+  function renderPending() {
+    els.pending.hidden = !pendingAttachments.length;
+    els.pending.innerHTML = pendingAttachments.map((a, i) =>
+      `<span class="pending-chip">${a.kind === "image" ? `<img src="${esc(a.dataUrl)}" alt="">` : "<strong>" + (a.kind === "pdf" ? "PDF" : "Doc") + "</strong>"}
+       <span class="nm">${esc(a.name)}</span>
+       <button type="button" data-rm="${i}" aria-label="Remove ${esc(a.name)}">✕</button></span>`).join("");
+    els.pending.querySelectorAll("[data-rm]").forEach((b) => b.addEventListener("click", () => {
+      pendingAttachments.splice(Number(b.dataset.rm), 1);
+      renderPending(); updateSend();
+    }));
+  }
+
+  /* ---------------- Transport: native bridge first, fetch fallback -------- */
+  const nativeCallbacks = new Map();
+  window.__chatforgeNative = function (id, type, payloadB64) {
+    const cb = nativeCallbacks.get(id);
+    if (!cb) return;
+    let text = "";
+    try { text = decodeURIComponent(escape(atob(payloadB64 || ""))); } catch (e) { text = ""; }
+    cb(type, text);
+  };
+  function nativeRequest(req, onChunk, onStatus, ctx) {
+    return new Promise((resolve, reject) => {
+      const id = Core.uid("req");
+      let status = 0, settled = false;
+      const done = (fn, val) => { if (!settled) { settled = true; nativeCallbacks.delete(id); fn(val); } };
+      nativeCallbacks.set(id, (type, text) => {
+        if (type === "status") { status = Number(text) || 0; if (onStatus) onStatus(status); }
+        else if (type === "chunk") onChunk(text);
+        else if (type === "done") done(resolve, { status });
+        else if (type === "error") done(reject, new Error(text || "Network error."));
+      });
+      if (ctx) ctx.nativeId = id;
+      try {
+        window.ChatForgeNative.start(id, req.method || "POST", req.url,
+          JSON.stringify(req.headers || {}), req.body || "");
+      } catch (e) { done(reject, e); }
+    });
+  }
+  /* One transport for chat and settings checks. ctx is per-request state
+     ({controller, nativeId}); settings checks never touch the chat
+     streaming state, so Stop always cancels the reply, not a model test. */
+  async function transport(req, onChunk, onStatus, ctx) {
+    if (window.ChatForgeNative && window.ChatForgeNative.start)
+      return nativeRequest(req, onChunk, onStatus, ctx);
+    const res = await fetch(req.url, { method: req.method || "POST", headers: req.headers,
+      body: req.body || undefined, signal: ctx ? ctx.controller.signal : undefined });
+    if (onStatus) onStatus(res.status);
+    if (!res.body || !res.body.getReader) { onChunk(await res.text()); return { status: res.status }; }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      onChunk(decoder.decode(value, { stream: true }));
+    }
+    onChunk(decoder.decode());
+    return { status: res.status };
+  }
+  const knownKeys = () => Core.PROVIDER_IDS.map((id) => state.settings.providers[id].apiKey).filter(Boolean);
+
+  /* ---------------- Sending / streaming ---------------- */
+  els.composer.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const text = els.input.value.trim();
+    if ((!text && !pendingAttachments.length) || streaming) return;
+    const conv = ensureConv();
+    const msg = Core.normalizeMessage({ id: Core.uid("msg"), role: "user",
+      content: text || "Please look at the attached file.", ts: Date.now(),
+      attachments: pendingAttachments });
+    conv.messages.push(msg);
+    if (conv.messages.filter((m) => m.role === "user").length === 1)
+      conv.title = Core.titleFromMessage(text, pendingAttachments);
+    conv.updatedAt = Date.now();
+    pendingAttachments = []; renderPending();
+    els.input.value = ""; autosize();
+    save(true); renderAll();
+    runReply(conv);
+  });
+  els.stop.addEventListener("click", () => {
+    if (!streaming) return;
+    streaming.stopped = true;
+    if (streaming.nativeId && window.ChatForgeNative) {
+      try { window.ChatForgeNative.cancel(streaming.nativeId); } catch (e) {}
+    }
+    try { streaming.controller.abort(); } catch (e) {}
+  });
+  function regenerate() {
+    const conv = activeConv();
+    if (!conv || streaming) return;
+    while (conv.messages.length && conv.messages[conv.messages.length - 1].role === "assistant")
+      conv.messages.pop();
+    if (!conv.messages.length) return;
+    save(true); renderAll();
+    runReply(conv);
+  }
+  async function runReply(conv) {
+    const history = conv.messages.filter((m) => !m.error);
+    const { messages, trimmed } = Core.trimContext(history);
+    const req = Core.buildRequest(state.settings, messages);
+    const assistant = Core.normalizeMessage({ id: Core.uid("msg"), role: "assistant",
+      content: "", ts: Date.now(), model: state.settings.providers[state.settings.provider].model });
+    conv.messages.push(assistant);
+    if (!req.ok) {
+      assistant.error = req.error;
+      conv.updatedAt = Date.now(); save(true); renderAll();
+      if (!hasKey()) openSettings();
+      return;
+    }
+    const run = { controller: new AbortController(), nativeId: null,
+      convId: conv.id, msgId: assistant.id, stopped: false };
+    streaming = run;
+    updateSend(); renderMessages();
+    const parser = Core.createStreamParser(req.format);
+    let rawErrorBody = "", httpStatus = 0, streamError = "";
+    let renderQueued = false, lastPaint = 0;
+    const paint = () => {
+      /* Smooth streaming: update only the reply bubble, throttled to
+         ~20 fps, never a full list re-render (no jank on long chats). */
+      if (renderQueued) return;
+      renderQueued = true;
+      requestAnimationFrame(() => {
+        renderQueued = false;
+        const now = performance.now();
+        if (now - lastPaint < 50) { paint(); return; }
+        lastPaint = now;
+        const bubble = els.messages.querySelector(
+          'article[data-id="' + assistant.id + '"] .bubble');
+        if (!bubble) { renderMessages(true); return; }
+        const nearBottom = els.messages.scrollHeight - els.messages.scrollTop -
+          els.messages.clientHeight < 220;
+        bubble.innerHTML = Core.renderMarkdown(assistant.content) +
+          '<span class="cursor-blink"></span>';
+        if (nearBottom) els.messages.scrollTop = els.messages.scrollHeight;
+      });
+    };
+    const onChunk = (chunk) => {
+      if (httpStatus && httpStatus >= 400) { rawErrorBody += chunk; return; }
+      for (const ev of parser.push(chunk)) {
+        if (ev.error) streamError = ev.error;
+        if (ev.text) { assistant.content += ev.text; paint(); }
+      }
+    };
+    try {
+      /* Native bridge reports status before body; fetch path sets it after,
+         so error bodies are detected by status in both paths below. */
+      const result = await transport(req, onChunk, (s) => { httpStatus = s; }, run);
+      httpStatus = result.status || httpStatus;
+      for (const ev of parser.end()) {
+        if (ev.error) streamError = ev.error;
+        if (ev.text) assistant.content += ev.text;
+      }
+      if (httpStatus >= 400) {
+        assistant.error = Core.friendlyError(httpStatus, rawErrorBody || assistant.content, knownKeys());
+        if (!rawErrorBody) assistant.content = "";
+      } else if (streamError && !assistant.content) {
+        assistant.error = Core.redactSecrets(streamError, knownKeys());
+      } else if (!assistant.content && !run.stopped) {
+        assistant.error = "The provider returned an empty reply. Try again, or check the model name.";
+      }
+      if (trimmed && assistant.content) toast("Older messages were left out to fit the request size.");
+    } catch (e) {
+      if (run.stopped) {
+        if (!assistant.content) assistant.error = "Stopped.";
+      } else if (e && e.name === "AbortError") {
+        if (!assistant.content) assistant.error = "Stopped.";
+      } else {
+        assistant.error = "Could not reach the provider. Check your connection" +
+          (state.settings.provider === "ollama" ? ", that Ollama is running, and that the address is your computer's LAN IP." : " and the base URL in Settings.") +
+          (e && e.message ? " (" + Core.redactSecrets(String(e.message), knownKeys()).slice(0, 160) + ")" : "");
+      }
+    } finally {
+      if (streaming === run) streaming = null;
+      conv.updatedAt = Date.now();
+      save(true); renderAll(); updateSend();
+    }
+  }
+  /* ---------------- Sheets: settings / guide / about ---------------- */
+  function openSheet(title, html, onMount) {
+    closeSheet(true);
+    const scrim = document.createElement("div");
+    scrim.className = "sheet-scrim";
+    const sheet = document.createElement("section");
+    sheet.className = "sheet";
+    sheet.setAttribute("role", "dialog");
+    sheet.setAttribute("aria-label", title);
+    sheet.innerHTML = `<div class="grab"></div>
+      <div class="sheet-head"><h2>${esc(title)}</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Close">✕</button></div>` + html;
+    els.sheetRoot.append(scrim, sheet);
+    requestAnimationFrame(() => { scrim.classList.add("show"); sheet.classList.add("show"); });
+    scrim.addEventListener("click", () => closeSheet());
+    sheet.querySelector("[data-close]").addEventListener("click", () => closeSheet());
+    pushPanel();
+    if (onMount) onMount(sheet);
+    return sheet;
+  }
+  function closeSheet(instant) {
+    clearTimeout(sheetTimer);
+    const sheet = els.sheetRoot.querySelector(".sheet");
+    const scrim = els.sheetRoot.querySelector(".sheet-scrim");
+    if (!sheet) return;
+    if (instant) { els.sheetRoot.innerHTML = ""; return; }
+    sheet.classList.remove("show"); if (scrim) scrim.classList.remove("show");
+    /* Remove only this sheet: a newer sheet opened during the close
+       animation must never be wiped by this timer. */
+    sheetTimer = setTimeout(() => {
+      if (sheet.isConnected) { sheet.remove(); if (scrim && scrim.isConnected) scrim.remove(); }
+    }, 340);
+  }
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") { closeSheet(); closeDrawer(); }
+  });
+
+  function openSettings() {
+    const s = state.settings;
+    const tabs = Core.PROVIDER_IDS.map((id) =>
+      `<button type="button" class="tab" role="tab" data-provider="${id}" aria-selected="${id === s.provider}">${Core.PROVIDERS[id].label}</button>`).join("");
+    openSheet("Settings & API key", `
+      <p class="muted">ChatForge uses your own API key. It is stored only in this app on your phone and sent only to the provider you choose.</p>
+      <div class="tabs" role="tablist" aria-label="Provider">${tabs}</div>
+      <div id="providerForm"></div>
+      <h3>Replies</h3>
+      <div class="field"><label for="sysPrompt">System prompt (optional)</label>
+        <textarea id="sysPrompt" lang="en" dir="ltr" maxlength="8000" placeholder="Example: Answer briefly and clearly.">${esc(s.systemPrompt)}</textarea></div>
+      <div class="field"><label for="tempRange">Temperature: <span id="tempVal">${s.temperature.toFixed(2)}</span></label>
+        <input id="tempRange" type="range" min="0" max="2" step="0.05" value="${s.temperature}" lang="en" dir="ltr">
+        <p class="hint">Lower is steadier; higher is more varied.</p></div>
+      <div class="field"><label for="maxTokens">Max reply length (tokens)</label>
+        <input id="maxTokens" type="number" lang="en" dir="ltr" inputmode="numeric" min="64" max="65536" step="64" value="${s.maxTokens}"></div>
+      <h3>App lock</h3>
+      <div id="lockSettings"></div>
+      <h3>Backup</h3>
+      <p class="muted">Export chats and settings as a file. API keys are never included in a backup.</p>
+      <div class="btn-row">
+        <button class="ghost-btn" id="exportBtn" type="button">Export backup</button>
+        <button class="ghost-btn" id="importBtn" type="button">Import backup</button>
+        <input id="importFile" type="file" accept=".json,application/json" hidden>
+      </div>
+      <div class="btn-row"><button class="ghost-btn danger" id="wipeBtn" type="button">Delete all chats &amp; keys</button></div>
+      <p class="status-line" id="settingsStatus" role="status"></p>`, (root) => {
+      const status = root.querySelector("#settingsStatus");
+      const setStatus = (text, cls) => { status.textContent = text; status.className = "status-line " + (cls || ""); };
+      const renderProviderForm = () => {
+        const id = state.settings.provider;
+        const p = Core.PROVIDERS[id], cfg = state.settings.providers[id];
+        root.querySelectorAll("[data-provider]").forEach((t) =>
+          t.setAttribute("aria-selected", String(t.dataset.provider === id)));
+        root.querySelector("#providerForm").innerHTML = `
+          <p class="muted">${esc(p.note)}</p>
+          <div class="field"><label for="apiKey">${esc(p.keyHint)}${p.needsKey ? "" : " (optional)"}</label>
+            <div class="key-row">
+              <input id="apiKey" type="password" lang="en" dir="ltr" autocomplete="off" spellcheck="false"
+                placeholder="${p.needsKey ? "Paste your API key" : "Leave empty for local Ollama"}" value="${esc(cfg.apiKey)}">
+              <button class="ghost-btn" id="showKey" type="button">Show</button>
+            </div>
+            <p class="hint">Stored only on this phone. Never share your key.</p></div>
+          <div class="field"><label for="baseUrl">Base URL</label>
+            <input id="baseUrl" type="text" lang="en" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(cfg.baseUrl)}" ${p.preset ? "readonly" : ""}>
+            <p class="hint">${p.preset ? "Official OpenAI address (preset). Use OpenAI-compatible for a custom server." : "HTTPS for public providers. Plain HTTP only for localhost or your home network."}</p></div>
+          <div class="field"><label for="modelName">Model</label>
+            <div class="key-row">
+              <input id="modelName" type="text" lang="en" dir="ltr" autocomplete="off" spellcheck="false" list="modelList" value="${esc(cfg.model)}">
+              <button class="ghost-btn" id="loadModels" type="button">Load models</button>
+            </div><datalist id="modelList"></datalist></div>
+          <div class="btn-row"><button class="primary-btn" id="testBtn" type="button">Test connection</button></div>`;
+        const bind = (sel, key) => {
+          const el = root.querySelector(sel);
+          el.addEventListener("input", () => {
+            state.settings.providers[id][key] = el.value.trim();
+            save(); els.modelBtn.textContent = providerLabel();
+          });
+          return el;
+        };
+        bind("#apiKey", "apiKey"); bind("#baseUrl", "baseUrl"); bind("#modelName", "model");
+        root.querySelector("#showKey").addEventListener("click", (ev) => {
+          const input = root.querySelector("#apiKey");
+          const show = input.type === "password";
+          input.type = show ? "text" : "password";
+          ev.target.textContent = show ? "Hide" : "Show";
+        });
+        root.querySelector("#testBtn").addEventListener("click", async () => {
+          setStatus("Testing…");
+          const req = Core.buildModelsRequest(state.settings);
+          if (!req.ok) { setStatus(req.error, "bad"); return; }
+          let body = "";
+          const btn = root.querySelector("#testBtn"); btn.disabled = true;
+          try {
+            const result = await transport(req, (c) => { body += c; }, null,
+              { controller: new AbortController(), nativeId: null });
+            if (result.status >= 400) setStatus(Core.friendlyError(result.status, body, knownKeys()), "bad");
+            else {
+              const models = Core.parseModelList(id, safeJson(body));
+              setStatus("Connection works." + (models.length ? " " + models.length + " models available — tap Load models to pick one." : ""), "ok");
+            }
+          } catch (e) {
+            setStatus("Could not reach " + p.label + ". Check the base URL and your connection" +
+              (id === "ollama" ? ", and that Ollama is running on your computer." : "."), "bad");
+          } finally { btn.disabled = false; }
+        });
+        root.querySelector("#loadModels").addEventListener("click", async () => {
+          setStatus("Loading models…");
+          const req = Core.buildModelsRequest(state.settings);
+          if (!req.ok) { setStatus(req.error, "bad"); return; }
+          let body = "";
+          const btn = root.querySelector("#loadModels"); btn.disabled = true;
+          try {
+            const result = await transport(req, (c) => { body += c; }, null,
+              { controller: new AbortController(), nativeId: null });
+            if (result.status >= 400) { setStatus(Core.friendlyError(result.status, body, knownKeys()), "bad"); return; }
+            const models = Core.parseModelList(id, safeJson(body));
+            if (!models.length) { setStatus("The provider returned no model list. Type the model name manually.", "bad"); return; }
+            root.querySelector("#modelList").innerHTML =
+              models.map((m) => `<option value="${esc(m)}"></option>`).join("");
+            setStatus(models.length + " models loaded. Tap the Model field to choose.", "ok");
+            root.querySelector("#modelName").focus();
+          } catch (e) {
+            setStatus("Could not load models. Check the base URL, key, and connection.", "bad");
+          } finally { btn.disabled = false; }
+        });
+      };
+
+      const renderLockSettings = () => {
+        const box = root.querySelector("#lockSettings");
+        const autoOptions = [[0, "When app is hidden"], [1, "After 1 minute"],
+          [5, "After 5 minutes"], [15, "After 15 minutes"], [-1, "Only on launch"]];
+        const autoSelect = (value) => '<select id="autoLock">' + autoOptions.map(([v, label]) =>
+          '<option value="' + v + '"' + (value === v ? " selected" : "") + ">" + label + "</option>").join("") + "</select>";
+        if (!lockEnvelope) {
+          box.innerHTML = `
+            <p class="muted">Protect chats and API keys with a PIN or password. Stored data is encrypted on this phone. There is no recovery if you forget it.</p>
+            <div class="field"><label for="lockKind">Lock type</label>
+              <select id="lockKind"><option value="pin">PIN (4–8 digits)</option>
+              <option value="password">Password (8+ characters)</option></select></div>
+            <div class="field"><label for="lockNew">New PIN or password</label>
+              <input id="lockNew" type="password" lang="en" dir="ltr" autocomplete="new-password"></div>
+            <div class="field"><label for="lockConfirm">Confirm</label>
+              <input id="lockConfirm" type="password" lang="en" dir="ltr" autocomplete="new-password"></div>
+            <div class="field"><label for="autoLock">Auto-lock</label>${autoSelect(5)}</div>
+            <div class="btn-row"><button class="primary-btn" id="enableLock" type="button">Turn on app lock</button></div>`;
+          box.querySelector("#enableLock").addEventListener("click", async () => {
+            const kind = box.querySelector("#lockKind").value;
+            const secret = box.querySelector("#lockNew").value;
+            const check = Core.validateLockSecret(secret, kind);
+            if (!check.ok) { setStatus(check.error, "bad"); return; }
+            if (secret !== box.querySelector("#lockConfirm").value) {
+              setStatus("The confirmation does not match.", "bad"); return;
+            }
+            try {
+              const created = await Core.createLockEnvelope(check.value, kind,
+                JSON.stringify(state), Number(box.querySelector("#autoLock").value));
+              lockEnvelope = created.envelope; lockKey = created.key;
+              localStorage.setItem(STORE_KEY, JSON.stringify(lockEnvelope));
+              els.lockNowBtn.hidden = false; scheduleAutoLock(); renderLockSettings();
+              setStatus("App lock is on. Chats and keys are encrypted on this phone.", "ok");
+            } catch (e) { setStatus(e.message || "Could not turn on app lock.", "bad"); }
+          });
+          return;
+        }
+        box.innerHTML = `
+          <p class="muted">App lock is on (${lockEnvelope.kind === "pin" ? "PIN" : "password"}). Stored chats and API keys are encrypted.</p>
+          <div class="field"><label for="autoLock">Auto-lock</label>${autoSelect(lockEnvelope.autoLockMinutes)}</div>
+          <div class="field"><label for="lockCurrent">Current PIN or password</label>
+            <input id="lockCurrent" type="password" lang="en" dir="ltr" autocomplete="current-password"></div>
+          <div class="field"><label for="lockKind">New lock type</label>
+            <select id="lockKind"><option value="pin">PIN (4–8 digits)</option>
+            <option value="password">Password (8+ characters)</option></select></div>
+          <div class="field"><label for="lockNew">New PIN or password (for change)</label>
+            <input id="lockNew" type="password" lang="en" dir="ltr" autocomplete="new-password"></div>
+          <div class="field"><label for="lockConfirm">Confirm new</label>
+            <input id="lockConfirm" type="password" lang="en" dir="ltr" autocomplete="new-password"></div>
+          <div class="btn-row">
+            <button class="ghost-btn" id="lockNowSettings" type="button">Lock now</button>
+            <button class="ghost-btn" id="changeLock" type="button">Change</button>
+            <button class="ghost-btn danger" id="disableLock" type="button">Turn off</button>
+          </div>`;
+        box.querySelector("#lockKind").value = lockEnvelope.kind;
+        box.querySelector("#autoLock").addEventListener("change", async (ev) => {
+          lockEnvelope.autoLockMinutes = Number(ev.target.value);
+          await save(true); scheduleAutoLock();
+          setStatus("Auto-lock updated.", "ok");
+        });
+        box.querySelector("#lockNowSettings").addEventListener("click", () => { closeSheet(true); lockNow(); });
+        const verifyCurrent = async () => {
+          const current = box.querySelector("#lockCurrent").value;
+          const result = await Core.unlockEnvelope(lockEnvelope, current);
+          return result;
+        };
+        box.querySelector("#changeLock").addEventListener("click", async () => {
+          try {
+            await verifyCurrent();
+            const kind = box.querySelector("#lockKind").value;
+            const secret = box.querySelector("#lockNew").value;
+            const check = Core.validateLockSecret(secret, kind);
+            if (!check.ok) { setStatus(check.error, "bad"); return; }
+            if (secret !== box.querySelector("#lockConfirm").value) {
+              setStatus("The confirmation does not match.", "bad"); return;
+            }
+            const created = await Core.createLockEnvelope(check.value, kind,
+              JSON.stringify(state), lockEnvelope.autoLockMinutes);
+            lockEnvelope = created.envelope; lockKey = created.key;
+            localStorage.setItem(STORE_KEY, JSON.stringify(lockEnvelope));
+            renderLockSettings(); setStatus("App lock changed.", "ok");
+          } catch (e) { setStatus(e.message || "Current secret is incorrect.", "bad"); }
+        });
+        box.querySelector("#disableLock").addEventListener("click", async () => {
+          try {
+            await verifyCurrent();
+            lockEnvelope = null; lockKey = null;
+            localStorage.setItem(STORE_KEY, JSON.stringify(state));
+            els.lockNowBtn.hidden = true; clearTimeout(autoLockTimer);
+            renderLockSettings(); setStatus("App lock is off.", "ok");
+          } catch (e) { setStatus(e.message || "Current secret is incorrect.", "bad"); }
+        });
+      };
+      renderLockSettings();
+      root.querySelectorAll("[data-provider]").forEach((tab) => tab.addEventListener("click", () => {
+        state.settings.provider = tab.dataset.provider;
+        save(true); renderProviderForm(); renderMessages(true);
+      }));
+      renderProviderForm();
+      root.querySelector("#sysPrompt").addEventListener("input", (ev) => {
+        state.settings.systemPrompt = ev.target.value; save();
+      });
+      root.querySelector("#tempRange").addEventListener("input", (ev) => {
+        state.settings.temperature = Number(ev.target.value);
+        root.querySelector("#tempVal").textContent = state.settings.temperature.toFixed(2);
+        save();
+      });
+      root.querySelector("#maxTokens").addEventListener("input", (ev) => {
+        const v = Number(Core.normalizeDigits(ev.target.value));
+        if (Number.isFinite(v)) { state.settings.maxTokens = Math.min(65536, Math.max(64, Math.round(v))); save(); }
+      });
+      root.querySelector("#exportBtn").addEventListener("click", () => {
+        download("chatforge-backup", ".json", Core.exportState(state), "application/json");
+        setStatus("Backup exported. It contains no API keys.", "ok");
+      });
+      const importFile = root.querySelector("#importFile");
+      root.querySelector("#importBtn").addEventListener("click", () => importFile.click());
+      importFile.addEventListener("change", async () => {
+        const file = importFile.files[0]; importFile.value = "";
+        if (!file) return;
+        const parsed = Core.parseImport(await file.text());
+        if (!parsed.ok) { setStatus(parsed.error, "bad"); return; }
+        confirmSheet("Import backup?",
+          "Replace current chats with " + parsed.summary.conversations + " chats (" +
+          parsed.summary.messages + " messages)? Your API keys and provider addresses on this phone are kept; a backup cannot change them.",
+          "Import", () => {
+            const kept = {};
+            for (const id of Core.PROVIDER_IDS)
+              kept[id] = { apiKey: state.settings.providers[id].apiKey,
+                           baseUrl: state.settings.providers[id].baseUrl };
+            state = parsed.state;
+            for (const id of Core.PROVIDER_IDS) {
+              state.settings.providers[id].apiKey = kept[id].apiKey;
+              state.settings.providers[id].baseUrl = kept[id].baseUrl;
+            }
+            selectedFolder = "all"; save(true); renderAll(); toast("Backup imported.");
+          });
+      });
+      root.querySelector("#wipeBtn").addEventListener("click", () => {
+        confirmSheet("Delete everything?",
+          "All chats, attachments, settings, and API keys in ChatForge on this phone will be deleted. This cannot be undone.",
+          "Delete all", () => {
+            state = Core.defaultState(); lockEnvelope = null; lockKey = null;
+            els.lockNowBtn.hidden = true;
+            pendingAttachments = []; renderPending();
+            try { localStorage.removeItem(STORE_KEY); } catch (e) {}
+            save(true); renderAll(); toast("All ChatForge data deleted.");
+          });
+      });
+    });
+  }
+  function safeJson(text) { try { return JSON.parse(text); } catch (e) { return null; } }
+  function openGuide() {
+    const html = (window.ChatForgeGuide || []).map((sec) =>
+      `<h3>${esc(sec.title)}</h3>` + sec.body.map((p) => `<p>${esc(p)}</p>`).join("")).join("");
+    openSheet("User guide", html);
+  }
+  function openAbout() {
+    openSheet("About & Pro", `
+      <p><strong>ChatForge</strong> is a FORGE app by <strong>A.R.J</strong> — a light AI chat app for Android.
+      Bring your own API key and chat with streaming replies, photos, and documents.</p>
+      <h3>Free version</h3>
+      <ul>${Core.FEATURES.map((f) => `<li>${esc(f.label)}</li>`).join("")}</ul>
+      <p>The free version is the complete chat app; nothing essential is held back.</p>
+      <h3>Pro &amp; support</h3>
+      <p>No Pro checkout, sponsor page, or crypto payment gateway is configured yet, so ChatForge does not
+      pretend one exists. When A.R.J publishes those details, they will appear here.</p>
+      <h3>Contributors</h3>
+      <p>Verified bug reporters may opt in to be credited by name and GitHub profile as development
+      contributors. A.R.J remains the owner; no credit is added without consent and verification.</p>
+      <p class="muted">Version 1.1.0 · Android · github.com/ARJ-CODEX/chatforge</p>`);
+  }
+
+  /* ---------------- Wiring ---------------- */
+  function newChat() {
+    const conv = Core.newConversation(Date.now(), selectedFolder !== "all" && selectedFolder !== "unfiled" ? selectedFolder : "");
+    state.conversations.unshift(conv);
+    state.activeId = conv.id;
+    pendingAttachments = []; renderPending();
+    save(true); renderAll(); closeDrawer();
+    els.input.focus();
+  }
+  function renderAll() { renderFolders(); renderChatList(); renderMessages(); updateSend(); }
+  $("#menuBtn").addEventListener("click", openDrawer);
+  $("#drawerClose").addEventListener("click", closeDrawer);
+  els.scrim.addEventListener("click", closeDrawer);
+  $("#newChatBtn").addEventListener("click", newChat);
+  $("#newChatTopBtn").addEventListener("click", newChat);
+  els.lockNowBtn.addEventListener("click", () => { closeDrawer(); lockNow(); });
+  $("#settingsBtn").addEventListener("click", () => { closeDrawer(); openSettings(); });
+  $("#guideBtn").addEventListener("click", () => { closeDrawer(); openGuide(); });
+  $("#aboutBtn").addEventListener("click", () => { closeDrawer(); openAbout(); });
+  els.modelBtn.addEventListener("click", openSettings);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      save(true);
+      if (lockEnvelope && lockEnvelope.autoLockMinutes === 0) lockNow();
+    }
+  });
+  window.addEventListener("pagehide", () => save(true));
+  const initial = load();
+  if (initial.envelope) {
+    lockEnvelope = initial.envelope;
+    els.lockNowBtn.hidden = false;
+    showLock();
+  } else {
+    state = initial.state;
+    if (!state.conversations.length) ensureConv();
+    renderAll(); autosize(); updateSend();
+  }
+})();
