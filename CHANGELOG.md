@@ -1,5 +1,11 @@
 # Changelog
 
+Official downloads: https://github.com/ARJ-CODEX/chatforge/releases
+
+## 1.1.1
+
+- Back law: pressing Back on the main screen now asks Stay/Exit before closing; unsaved form edits (and running work where applicable) ask Discard/Keep editing instead of being lost silently. Ordinary internal Back stays immediate.
+
 ## 1.1.0
 
 - OpenAI preset with the official API address, separate from custom OpenAI-compatible servers; existing custom servers migrate automatically.

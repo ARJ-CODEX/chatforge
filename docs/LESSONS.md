@@ -79,3 +79,19 @@ By A.R.J. Recorded so later apps reuse them.
 - **Folders are references, not containers.** Conversations carry a
   validated `folderId`; deleting a folder unfiles its chats, orphan IDs are
   cleaned at normalization, and folders travel in backups (still no keys).
+
+- **Back law (2026-12-17).** Root Back must ask Stay/Exit; internal Back is immediate unless unsaved data or a running operation would be lost, then Discard/Keep editing. The Android shell asks the page (`window.__arjBack()`) before any WebView history step, because history-first Back silently discarded dirty sheets in ChatForge. The page tracks form edits against their focus-time values (autosave/search/composer surfaces excluded per app) and exits only through the native `exitApp` bridge after the user chooses Exit; if the page cannot answer, the shell shows a native Stay/Exit dialog instead of finishing silently.
+
+- **Maskable icons are full-bleed, artwork in the safe zone (2026-12-17).**
+  ChatForge's maskable icon was a copy of the plain icon (frame 0.910 of
+  the canvas, transparent corners), so circle/squircle launcher masks
+  cropped the gold frame. It is now full-bleed opaque glossy black
+  (#0b0b0f) with the unchanged artwork scaled into the central 66/108
+  safe zone (312/512). Alpha alone cannot test this — full-bleed alpha
+  is 1.000 — so the regression test measures the artwork frame as
+  pixels differing from the background, plus opaque corners and zero
+  near-white pixels. The manifest also gained
+  `android:roundIcon="@mipmap/ic_launcher_round"` with a circular-masked
+  192 px mipmap; without it round launchers fell back to cropping the
+  square icon. Checked under circle/squircle/rounded masks at
+  96/64/48/32 px. Real-phone launcher rendering remains untested here.

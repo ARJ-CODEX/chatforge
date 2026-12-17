@@ -2,6 +2,7 @@
 (function (root) {
   "use strict";
   root.ChatForgeGuide = [
+    { title: "Download", body: ["Current version: 1.1.1 (2026-12-17)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/chatforge/releases (tag v1.1.1)", "Version 1.1.1 is a native Android release by A.R.J. Download ChatForge-1.1.1-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."] },
     { title: "Start in one minute", body: [
       "Open Settings & API key, choose your provider, paste your own API key, and check the model name.",
       "Tap Test connection. If it succeeds, close Settings and send your first message.",
@@ -46,6 +47,9 @@
     { title: "About, Pro, and contributors", body: [
       "ChatForge is a FORGE app by A.R.J. The free version is the complete chat app.",
       "No Pro checkout, sponsor page, or crypto payment is configured yet, so the app does not pretend one exists. When A.R.J publishes those details, they will appear here.",
-      "Verified bug reporters may opt in to be credited by name and GitHub profile as development contributors. A.R.J remains the owner; no credit is added without consent and verification." ] }
+      "Verified bug reporters may opt in to be credited by name and GitHub profile as development contributors. A.R.J remains the owner; no credit is added without consent and verification." ] },
+    { title: "Back button", body: [
+      "Pressing Android Back on the main screen asks Stay or Exit before ChatForge closes.",
+      "Inside the app, Back closes the open panel or returns to the previous screen immediately. Renaming a chat or folder, editing Settings, an unsent composer draft or attachments, and a streaming reply are all protected: Back asks before discarding or stopping them." ] }
   ];
 })(typeof self !== "undefined" ? self : this);

@@ -1,5 +1,7 @@
 # ChatForge User Guide
 
+**Current version:** 1.1.1 (2026-12-17) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/chatforge/releases) (tag `v1.1.1`)
+
 ChatForge is a light AI chat app for Android by A.R.J. It uses your own API key; there is no account and no built-in key.
 
 Official GitHub: https://github.com/ARJ-CODEX/chatforge
@@ -73,3 +75,7 @@ ChatForge is Android-only. It needs internet access to reach your provider, exce
 ChatForge is a FORGE app by A.R.J. The free version is the complete chat app. No Pro checkout, sponsor page, or crypto payment is configured yet, so the app does not pretend one exists. When A.R.J publishes those details, they will appear in the app.
 
 Verified bug reporters may opt in to be credited by name and GitHub profile as development contributors. A.R.J remains the owner; no credit is added without consent and verification.
+
+## Back button
+
+Pressing Android Back on the main screen asks **Stay** or **Exit** before ChatForge closes. Inside the app, Back closes the open panel or returns to the previous screen immediately. Renaming a chat or folder, editing Settings, an unsent composer draft or attachments, and a streaming reply are all protected: Back asks before discarding or stopping them.
