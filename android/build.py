@@ -15,7 +15,7 @@ JAR = NB / "toolchain/android-sdk/platforms/android-35/android.jar"
 JDK = NB / "toolchain/jdk21"
 SIGN = ROOT / "native-signing"
 EXPECTED = "9aa27638b892a5b50a9501d4039a158b54abbb75e5b633234c76dacfa7e9afdc"
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 PKG = "com.arj.chatforge"
 import os
 env = dict(os.environ, JAVA_HOME=str(JDK),
@@ -114,7 +114,7 @@ def main():
     pkg_info = re.search(
         r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'",
         badging).groups()
-    assert pkg_info == (PKG, "10101", VERSION), pkg_info
+    assert pkg_info == (PKG, "10102", VERSION), pkg_info
     final_dex = {c for c in dex_classes(dest)
                  if c.startswith("L" + PKG.replace(".", "/") + "/")}
     assert final_dex == expected, (final_dex, expected)
@@ -129,7 +129,7 @@ def main():
 
     notes = out_dir / "RELEASE_NOTES.md"
     notes.write_text(
-        "# ChatForge 1.1.1 for Android\n\n"
+        "# ChatForge 1.1.2 for Android\n\n"
         "A light AI chat app by A.R.J. Bring your own API key.\n\n"
         "- Streaming chat: OpenAI preset, OpenAI-compatible, Anthropic, Google Gemini, "
         "and Ollama (local) providers.\n"
@@ -146,6 +146,7 @@ def main():
         "and runtime-only asset whitelist.\n"
         "- Back law: Back on the main screen asks Stay/Exit; unsaved edits ask "
         "Discard/Keep editing instead of being lost silently.\n"
+        "- Hardening: aligned attachment and backup limits with reported drops, honest export outcomes, transactional app-lock changes, and build-time asset verification.\n"
         "- Signed with the A.R.J Android release key. Android only.\n")
     sums = out_dir / "SHA256SUMS"
     sums.write_text("".join(

@@ -1345,7 +1345,7 @@
       <h3>Contributors</h3>
       <p>Verified bug reporters may opt in to be credited by name and GitHub profile as development
       contributors. A.R.J remains the owner; no credit is added without consent and verification.</p>
-      <p class="muted">Version 1.1.1 · Android · github.com/ARJ-CODEX/chatforge</p>`);
+      <p class="muted">Version 1.1.2 · Android · github.com/ARJ-CODEX/chatforge</p>`);
   }
 
   /* ---------------- Wiring ---------------- */

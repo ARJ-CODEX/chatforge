@@ -1,4 +1,4 @@
-# ChatForge 1.1.1 for Android
+# ChatForge 1.1.2 for Android
 
 A light AI chat app by A.R.J. Bring your own API key.
 
@@ -10,4 +10,5 @@ A light AI chat app by A.R.J. Bring your own API key.
 - Complete in-app user guide and polished FORGE design with reduced-motion support.
 - Hardened Android shell: predictive back, WebView lifecycle teardown, file-chooser callback cleanup, state-restore fallback, and runtime-only asset whitelist.
 - Back law: Back on the main screen asks Stay/Exit; unsaved edits ask Discard/Keep editing instead of being lost silently.
+- Hardening: aligned attachment and backup limits with reported drops, honest export outcomes, transactional app-lock changes, and build-time asset verification.
 - Signed with the A.R.J Android release key. Android only.

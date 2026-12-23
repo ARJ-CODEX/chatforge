@@ -7,11 +7,11 @@ Official GitHub: https://github.com/ARJ-CODEX/chatforge
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.1.1 (2026-12-23)
+**Current version:** 1.1.2 (2026-12-24)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/chatforge/releases) (tag `v1.1.1`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/chatforge/releases) (tag `v1.1.2`)
 
-Version 1.1.1 is a native Android release by A.R.J. Download `ChatForge-1.1.1-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
+Version 1.1.2 is a native Android release by A.R.J. Download `ChatForge-1.1.2-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
 
 ### Verify before installing
 

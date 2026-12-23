@@ -2,6 +2,14 @@
 
 Official downloads: https://github.com/ARJ-CODEX/chatforge/releases
 
+## 1.1.2 - 2026-12-24
+
+- Back law: pressing Back on the main screen now asks Stay/Exit before closing; unsaved form edits ask Discard/Keep editing instead of being lost silently. Ordinary internal Back stays immediate.
+- Attachment, conversation, and backup limits are aligned across save, export, and import, and anything dropped by a limit is reported instead of disappearing silently. Backup export and import share one size ceiling, so an exported backup can always be imported again.
+- Android export reports its real outcome (saved, cancelled, failed, or too large) and removes partial files after a failed write.
+- App-lock enable, change, and disable are transactional: a storage failure can no longer leave a half-applied lock, and damaged encrypted data is preserved and reported instead of being overwritten as empty.
+- Import keeps the phone's own provider, model, and system-prompt settings, streamed replies are size-capped, and the Android build verifies that shipped assets match the current source.
+
 ## 1.1.1
 
 - Back law: pressing Back on the main screen now asks Stay/Exit before closing; unsaved form edits (and running work where applicable) ask Discard/Keep editing instead of being lost silently. Ordinary internal Back stays immediate.

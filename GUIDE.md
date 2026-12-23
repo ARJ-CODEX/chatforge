@@ -1,6 +1,6 @@
 # ChatForge User Guide
 
-**Current version:** 1.1.1 (2026-12-23) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/chatforge/releases) (tag `v1.1.1`)
+**Current version:** 1.1.2 (2026-12-24) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/chatforge/releases) (tag `v1.1.2`)
 
 ChatForge is a light AI chat app for Android by A.R.J. It uses your own API key; there is no account and no built-in key.
 
