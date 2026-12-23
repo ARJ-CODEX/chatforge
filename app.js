@@ -19,60 +19,141 @@
   let state = Core.defaultState();
   let lockEnvelope = null, lockKey = null, locked = false;
   let selectedFolder = "all", autoLockTimer = 0, saveQueue = Promise.resolve();
-  let pendingAttachments = [];
+  let pendingAttachments = [], pendingForConvId = null;
   let streaming = null; // {controller, nativeId, convId, msgId}
   let toastTimer = 0, saveTimer = 0, panelOpen = false, sheetTimer = 0, drawerTimer = 0;
+  let corruptRecovered = false, lastPersisted = null, loadReport = null;
+  /* Damaged lock data / another tab's conflicting lock: never overwrite
+     stored data until the user explicitly deletes it or reloads. */
+  let storageBlocked = false, storageConflict = false, conflictWarned = false;
   const seenMsgIds = new Set(), seenChatIds = new Set();
 
+  function dropReportText(report) {
+    if (!report) return "";
+    const parts = [];
+    if (report.conversationsDropped) parts.push(report.conversationsDropped + " oldest chats over the limit");
+    if (report.foldersDropped) parts.push(report.foldersDropped + " folders over the limit");
+    if (report.messagesDropped) parts.push(report.messagesDropped + " oldest messages over the per-chat limit");
+    if (report.attachmentsDropped) parts.push(report.attachmentsDropped + " attachment copies that do not fit");
+    return parts.length ? "Some saved data was not loaded: " + parts.join(", ") + "." : "";
+  }
+  function preserveCorrupt(raw) {
+    try {
+      if (raw && !localStorage.getItem(STORE_KEY + ".corrupt"))
+        localStorage.setItem(STORE_KEY + ".corrupt", raw);
+    } catch (err) { /* storage unavailable */ }
+  }
   function load() {
     try {
       const raw = localStorage.getItem(STORE_KEY);
+      lastPersisted = raw;
       if (!raw) return { state: Core.defaultState(), envelope: null };
       const parsed = JSON.parse(raw);
       if (Core.isLockEnvelope(parsed)) return { state: null, envelope: parsed };
-      return { state: Core.normalizeState(parsed), envelope: null };
-    } catch (e) { /* corrupted storage falls back to a clean state */ }
+      if (Core.looksLikeLockEnvelope(parsed) || !parsed ||
+          typeof parsed !== "object" || Array.isArray(parsed)) {
+        /* Damaged lock-shaped (or non-state) data: keep a copy and
+           refuse to overwrite it with a fresh empty state. The user
+           can still export nothing here, but Delete all in Settings
+           is the explicit way to start over. */
+        preserveCorrupt(raw);
+        storageBlocked = true;
+        return { state: Core.defaultState(), envelope: null, damagedLock: true };
+      }
+      const report = {};
+      const loaded = Core.normalizeState(parsed, report);
+      loadReport = report;
+      return { state: loaded, envelope: null };
+    } catch (e) {
+      /* Preserve unreadable data under a side key (first copy wins)
+         instead of silently overwriting it on the next save. */
+      try { preserveCorrupt(localStorage.getItem(STORE_KEY)); } catch (err) {}
+      corruptRecovered = true;
+    }
     return { state: Core.defaultState(), envelope: null };
   }
+  const isQuotaError = (e) => !!e && (e.name === "QuotaExceededError" ||
+    e.code === 22 || e.code === 1014);
+  function commitStripped(ids) {
+    if (!ids || !ids.length) return;
+    const set = new Set(ids);
+    for (const c of state.conversations)
+      for (const m of c.messages)
+        for (const a of m.attachments)
+          if (set.has(a.id) && a.dataUrl) { a.dataUrl = ""; a.dropped = true; }
+  }
   async function persist() {
-    /* Plain storage writes synchronously for durability on pagehide/reload;
-       encrypted storage must await WebCrypto. */
-    const writeOnce = async () => {
-      if (lockEnvelope) {
-        if (!lockKey) return;
-        const enc = await Core.encryptWithKey(lockKey, JSON.stringify(state));
-        lockEnvelope = { ...lockEnvelope, iv: enc.iv, data: enc.data };
-        localStorage.setItem(STORE_KEY, JSON.stringify(lockEnvelope));
-      } else {
-        localStorage.setItem(STORE_KEY, JSON.stringify(state));
+    if (storageBlocked || storageConflict) {
+      if (!conflictWarned) {
+        conflictWarned = true;
+        toast(storageBlocked
+          ? "Saved lock data is damaged and was preserved, so nothing was overwritten. Delete all data in Settings to start over."
+          : "Chats changed in another tab, so this tab will not overwrite them. Reload ChatForge to see the latest.");
       }
+      return false;
+    }
+    if (lockEnvelope && !lockKey) return false;
+    /* Work on a clone: quota stripping must not mutate live state
+       until a write actually succeeds (M4). Encrypted envelopes
+       base64-expand, so their ceiling is 0.72 of the plain one. */
+    const candidate = JSON.parse(JSON.stringify(state));
+    const ceiling = lockEnvelope
+      ? Math.floor(Core.LIMITS.persistedStateChars * 0.72)
+      : Core.LIMITS.persistedStateChars;
+    const strippedIds = [];
+    let stripped = Core.fitStateToPersistedCeiling(candidate, ceiling, strippedIds);
+    const writeCandidate = async () => {
+      if (!lockEnvelope) {
+        const text = JSON.stringify(candidate);
+        localStorage.setItem(STORE_KEY, text);
+        lastPersisted = text;
+        return;
+      }
+      const enc = await Core.encryptWithKey(lockKey, JSON.stringify(candidate));
+      const nextEnvelope = { ...lockEnvelope, iv: enc.iv, data: enc.data };
+      const text = JSON.stringify(nextEnvelope);
+      localStorage.setItem(STORE_KEY, text);
+      /* Assign in memory only after the write succeeded: a quota
+         throw must not leave a half-locked in-memory envelope. */
+      lockEnvelope = nextEnvelope;
+      lastPersisted = text;
+    };
+    const reportStripped = () => {
+      if (stripped) toast("Storage limit reached, so " + stripped +
+        " oldest attachment cop" + (stripped === 1 ? "y was" : "ies were") +
+        " removed. Export a backup to keep chats.");
     };
     try {
-      const result = writeOnce();
-      if (lockEnvelope) await result;
-      return;
-    } catch (e) { /* quota recovery below */ }
+      await writeCandidate();
+      commitStripped(strippedIds);
+      reportStripped();
+      return true;
+    } catch (e) { /* quota recovery below, still on the clone */ }
     const holders = [];
-    for (const c of state.conversations)
+    for (const c of candidate.conversations)
       for (const m of c.messages)
         for (const a of m.attachments) if (a.dataUrl) holders.push({ ts: m.ts, a });
     holders.sort((x, y) => x.ts - y.ts);
-    let stripped = 0;
     while (holders.length) {
       const batch = Math.max(1, Math.ceil(holders.length / 2));
-      for (let i = 0; i < batch && holders.length; i++) { holders.shift().a.dataUrl = ""; stripped++; }
+      for (let i = 0; i < batch && holders.length; i++) {
+        const a = holders.shift().a;
+        a.dataUrl = ""; a.dropped = true; stripped++; strippedIds.push(a.id);
+      }
       try {
-        await writeOnce();
-        toast("Storage was full, so " + stripped + " oldest attachment cop" +
-          (stripped === 1 ? "y was" : "ies were") + " removed. Export a backup to keep chats.");
-        return;
+        await writeCandidate();
+        commitStripped(strippedIds);
+        reportStripped();
+        return true;
       } catch (e) { /* strip more */ }
     }
-    toast("Could not save on this phone. Export a backup from Settings.");
+    /* Live state was never mutated; say so honestly. */
+    toast("Could not save on this phone, so nothing was removed. Export a backup from Settings.");
+    return false;
   }
   function save(immediate) {
     const run = () => {
-      if (!lockEnvelope) { persist(); return Promise.resolve(); }
+      if (!lockEnvelope) return persist();
       saveQueue = saveQueue.then(persist, persist); return saveQueue;
     };
     if (immediate) { clearTimeout(saveTimer); return run(); }
@@ -84,6 +165,17 @@
     els.toast.classList.add("show");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => els.toast.classList.remove("show"), 3600);
+  }
+  /* Pending attachments belong to one chat only: switching or starting
+     a new chat clears them with a toast instead of silently sending
+     them to a different conversation (M1). */
+  function clearPending(notify) {
+    const had = pendingAttachments.length;
+    pendingAttachments = []; pendingForConvId = null;
+    renderPending(); updateSend();
+    if (had && notify)
+      toast("Attached files were removed because you switched chats. Attach them again in this chat if you still want to send them.");
+    return had;
   }
   const esc = Core.escapeHtml;
   function activeConv() {
@@ -150,7 +242,7 @@
     await save(true);
     closeSheet(true); closeDrawer();
     state = Core.defaultState();
-    pendingAttachments = []; renderPending();
+    pendingAttachments = []; pendingForConvId = null; renderPending();
     els.chatList.innerHTML = ""; els.folderBar.innerHTML = "";
     els.messages.innerHTML = ""; els.title.textContent = "ChatForge";
     els.modelBtn.textContent = ""; els.input.value = "";
@@ -160,7 +252,8 @@
   function scheduleAutoLock() {
     clearTimeout(autoLockTimer);
     if (!lockEnvelope || locked) return;
-    const mins = lockEnvelope.autoLockMinutes;
+    const mins = [0, 1, 5, 15, -1].includes(lockEnvelope.autoLockMinutes)
+      ? lockEnvelope.autoLockMinutes : 5;
     if (mins === -1) return;
     if (mins === 0) return; /* lock on hide, handled in visibilitychange */
     autoLockTimer = setTimeout(lockNow, mins * 60000);
@@ -194,22 +287,33 @@
     try {
       const result = await Core.unlockEnvelope(lockEnvelope, els.lockSecret.value);
       lockKey = result.key;
-      state = Core.normalizeState(JSON.parse(result.plaintext));
+      const report = {};
+      state = Core.normalizeState(JSON.parse(result.plaintext), report);
+      loadReport = report;
       lockEnvelope.failedAttempts = 0; lockEnvelope.lockedUntil = 0;
       if (!state.conversations.length) ensureConv();
       selectedFolder = "all";
       hideLock(); renderAll(); autosize(); updateSend(); scheduleAutoLock();
+      const dropText = dropReportText(loadReport);
+      if (dropText) toast(dropText);
       save(true);
     } catch (e) {
-      lockEnvelope.failedAttempts = Number(lockEnvelope.failedAttempts || 0) + 1;
-      if (lockEnvelope.failedAttempts >= 5) {
-        const delay = Math.min(300, 15 * Math.pow(2, lockEnvelope.failedAttempts - 5));
-        lockEnvelope.lockedUntil = Date.now() + delay * 1000;
+      const next = { ...lockEnvelope,
+        failedAttempts: Number(lockEnvelope.failedAttempts || 0) + 1 };
+      if (next.failedAttempts >= 5) {
+        const delay = Math.min(300, 15 * Math.pow(2, next.failedAttempts - 5));
+        next.lockedUntil = Date.now() + delay * 1000;
         els.lockError.textContent = "Too many tries. Wait " + delay + " seconds.";
       } else {
         els.lockError.textContent = e.message || "Incorrect secret. Try again.";
       }
-      try { localStorage.setItem(STORE_KEY, JSON.stringify(lockEnvelope)); } catch (err) {}
+      try {
+        const text = JSON.stringify(next);
+        localStorage.setItem(STORE_KEY, text);
+        lockEnvelope = next; lastPersisted = text;
+      } catch (err) { /* keep in-memory count even if storage is full */
+        lockEnvelope = next;
+      }
       els.lockOverlay.classList.remove("shake");
       void els.lockOverlay.offsetWidth;
       els.lockOverlay.classList.add("shake");
@@ -222,8 +326,14 @@
   $("#lockForgotBtn").addEventListener("click", () => {
     if (!window.confirm("Erase all locked ChatForge data on this phone? Chats and API keys cannot be recovered without the PIN or password."))
       return;
-    try { localStorage.removeItem(STORE_KEY); } catch (e) {}
+    try {
+      localStorage.removeItem(STORE_KEY);
+      localStorage.removeItem(STORE_KEY + ".corrupt");
+      localStorage.removeItem(STORE_KEY + ".tmp");
+    } catch (e) {}
+    storageBlocked = false; storageConflict = false; conflictWarned = false;
     lockEnvelope = null; lockKey = null; state = Core.defaultState();
+    pendingAttachments = []; pendingForConvId = null; renderPending();
     ensureConv(); hideLock(); renderAll();
     toast("Locked data erased.");
   });
@@ -283,7 +393,9 @@
         const name = input.value.trim().slice(0, 60);
         if (!name) { toast("Enter a folder name."); return; }
         if (folder) { folder.name = name; folder.updatedAt = Date.now(); }
-        else {
+        else if (state.folders.length >= Core.LIMITS.folders) {
+          toast("Folder limit reached (" + Core.LIMITS.folders + "). Delete a folder first."); return;
+        } else {
           const created = Core.newFolder(name);
           state.folders.push(created); selectedFolder = created.id;
         }
@@ -370,6 +482,8 @@
     const conv = state.conversations.find((c) => c.id === row.dataset.id);
     if (!conv) return;
     if (btn && btn.dataset.act === "menu") { chatOptions(conv); return; }
+    if (conv.id !== state.activeId && pendingAttachments.length &&
+        pendingForConvId !== conv.id) clearPending(true);
     state.activeId = conv.id; save(); renderAll(); closeDrawer();
   });
   els.search.addEventListener("input", renderChatList);
@@ -390,11 +504,16 @@
         if (act === "rename") renameChat(conv);
         if (act === "move") moveChatSheet(conv);
         if (act === "export") { download(conv.title.replace(/[^\w -]+/g, "").trim() || "chat", ".md", Core.conversationToMarkdown(conv), "text/markdown"); closeSheet(); }
-        if (act === "delete") confirmSheet("Delete this chat?", "“" + conv.title + "” and its messages will be removed from this phone. This cannot be undone.", "Delete", () => {
+        if (act === "delete") {
+          if (streaming) { toast("A reply is still streaming. Stop it first, then delete the chat."); return; }
+          confirmSheet("Delete this chat?", "“" + conv.title + "” and its messages will be removed from this phone. This cannot be undone.", "Delete", () => {
+          if (streaming) { toast("A reply is still streaming. Stop it first, then delete the chat."); return; }
+          if (pendingForConvId === conv.id) clearPending(true);
           state.conversations = state.conversations.filter((c) => c.id !== conv.id);
           if (state.activeId === conv.id) state.activeId = state.conversations[0]?.id || "";
           save(true); renderAll(); toast("Chat deleted.");
-        });
+          });
+        }
       });
     });
   }
@@ -419,13 +538,24 @@
       root.querySelector("[data-x=ok]").addEventListener("click", () => { closeSheet(); onConfirm(); });
     });
   }
-  function download(name, ext, text, mime) {
-    const blob = new Blob([text], { type: mime + ";charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = name + ext;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  /* Export through the real platform save path (native SAF picker on
+     Android, where a blob a[download] saves nothing); success is only
+     reported after the save/share/download really completed. */
+  function download(name, ext, text, mime, successMsg) {
+    Core.saveTextFile({ window, document, URL, Blob, setTimeout },
+      name + ext, mime, text).then((r) => {
+      if (r.ok) {
+        toast(successMsg || "File exported.");
+      } else if (r.cancelled && r.unconfirmed)
+        toast("Export was cancelled or could not be confirmed, so nothing was marked saved.");
+      else if (r.cancelled) toast("Export cancelled. Nothing was saved.");
+      else if (r.busy) toast("Finish the current save first.");
+      else if (r.reason === "no-native-save")
+        toast("Export is not available in this Android build, so nothing was saved. Update ChatForge and try again.");
+      else if (r.reason === "too-large") toast("This export is too large to save (limit " + Math.round(Core.MAX_BACKUP_CHARS / 1000000) + " MB). Delete old chats or attachments first.");
+      else if (r.reason === "timeout") toast("The save did not finish, so nothing was marked saved. Please try again.");
+      else toast("Export failed, so nothing was saved. Please try again.");
+    });
   }
 
   /* ---------------- Messages ---------------- */
@@ -462,10 +592,15 @@
     if (!keepScroll || nearBottom) els.messages.scrollTop = els.messages.scrollHeight;
   }
   function attachmentHtml(a) {
-    if (a.kind === "image" && a.dataUrl)
+    if (a.kind === "image" && a.dataUrl && !a.dropped)
       return `<span class="att-row"><img src="${esc(a.dataUrl)}" alt="Attached photo ${esc(a.name)}"></span>`;
     const icon = a.kind === "pdf" ? "PDF" : a.kind === "image" ? "Photo" : "Doc";
-    return `<span class="doc-chip"><strong>${icon}</strong><span class="nm">${esc(a.name)}</span></span>`;
+    const note = a.dropped ? " · stored copy unavailable" : a.truncated ? " · truncated" : "";
+    return `<span class="doc-chip"><strong>${icon}</strong><span class="nm">${esc(a.name)}${note}</span></span>`;
+  }
+  function reasoningHtml(m) {
+    if (!m.reasoning) return "";
+    return `<details class="reasoning"><summary>Reasoning</summary>${Core.renderMarkdown(m.reasoning)}${m.reasoningTruncated ? "<p>Reasoning truncated at the size limit.</p>" : ""}</details>`;
   }
   function messageHtml(m, isLast) {
     const atts = (m.attachments || []).length
@@ -475,9 +610,10 @@
     if (m.role === "assistant" && !m.content && isStreamingThis)
       body = '<span class="typing" aria-label="Replying"><i></i><i></i><i></i></span>';
     else if (m.role === "assistant")
-      body = Core.renderMarkdown(m.content) + (isStreamingThis ? '<span class="cursor-blink"></span>' : "");
+      body = reasoningHtml(m) + Core.renderMarkdown(m.content) + (isStreamingThis ? '<span class="cursor-blink"></span>' : "");
     else body = Core.renderMarkdown(m.content);
     const meta = [`<span>${Core.formatTime(m.ts)}</span>`];
+    if (m.truncated) meta.push(`<span>Truncated</span>`);
     if (m.model) meta.push(`<span>${esc(m.model)}</span>`);
     if (m.content) meta.push(`<button type="button" class="meta-btn" data-mact="copy" data-id="${esc(m.id)}">Copy</button>`);
     if (m.role === "assistant" && isLast && !streaming)
@@ -520,12 +656,30 @@
   els.file.addEventListener("change", async () => {
     const files = [...els.file.files];
     els.file.value = "";
+    const attachFor = state.activeId || "";
+    if (pendingAttachments.length && pendingForConvId !== null &&
+        pendingForConvId !== attachFor) clearPending(true);
     for (const file of files) {
       if (pendingAttachments.length >= Core.LIMITS.attachmentsPerMessage) {
         toast("You can attach up to 5 files per message."); break;
       }
-      try { pendingAttachments.push(await readAttachment(file)); }
-      catch (e) { toast(e.message || "That file could not be attached."); }
+      try {
+        const att = await readAttachment(file);
+        const projected = JSON.stringify(state).length +
+          pendingAttachments.reduce((n, a) => n + (a.dataUrl ? a.dataUrl.length : 0) + (a.text ? a.text.length : 0), 0) +
+          (att.dataUrl ? att.dataUrl.length : 0) + (att.text ? att.text.length : 0);
+        const ceiling = lockEnvelope ? Math.floor(Core.LIMITS.persistedStateChars * 0.72) : Core.LIMITS.persistedStateChars;
+        if (projected > ceiling) {
+          toast("Not enough storage left in ChatForge for that file. Export a backup and delete old chats or attachments first.");
+          continue;
+        }
+        if ((state.activeId || "") !== attachFor) {
+          toast("Attached files were removed because you switched chats. Attach them again in this chat if you still want to send them.");
+          continue;
+        }
+        pendingForConvId = attachFor;
+        pendingAttachments.push(att);
+      } catch (e) { toast(e.message || "That file could not be attached."); }
     }
     renderPending(); updateSend();
   });
@@ -544,17 +698,21 @@
     const cap = kind === "image" ? Core.LIMITS.imageBytes
       : kind === "pdf" ? Core.LIMITS.pdfBytes : Core.LIMITS.documentBytes;
     if (file.size > cap)
-      throw new Error("“" + file.name + "” is too large (limit " + Math.round(cap / 1000000) + " MB).");
+      throw new Error("“" + file.name + "” is too large (limit " + (cap / 1000000).toFixed(1) + " MB).");
     if (kind === "document") {
-      const text = (await file.text()).slice(0, Core.LIMITS.documentTextChars);
-      if (!text.trim()) throw new Error("“" + file.name + "” appears to be empty.");
-      return Core.normalizeAttachment({ id: Core.uid("att"), kind, name: file.name,
-        mime: file.type || "text/plain", size: file.size, text });
+      const full = await file.text();
+      if (!full.trim()) throw new Error("“" + file.name + "” appears to be empty.");
+      const att = Core.normalizeAttachment({ id: Core.uid("att"), kind, name: file.name,
+        mime: file.type || "text/plain", size: file.size, text: full });
+      if (att.truncated)
+        toast("“" + file.name + "” is long; only the first part will be sent.");
+      return att;
     }
     if (kind === "pdf") {
       const dataUrl = await readAsDataUrl(file);
       if (dataUrl.length > Core.LIMITS.storedAttachmentChars)
-        throw new Error("That PDF is too large to store and send from the phone. Try a smaller PDF.");
+        throw new Error("That PDF is too large to store and send from the phone (limit " +
+          (Core.LIMITS.pdfBytes / 1000000).toFixed(1) + " MB). Try a smaller PDF.");
       return Core.normalizeAttachment({ id: Core.uid("att"), kind, name: file.name,
         mime: "application/pdf", size: file.size, dataUrl });
     }
@@ -572,7 +730,11 @@
       canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
       canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
       canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+      let dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+      if (dataUrl.length > Core.LIMITS.storedAttachmentChars)
+        dataUrl = canvas.toDataURL("image/jpeg", 0.6);
+      if (dataUrl.length > Core.LIMITS.storedAttachmentChars)
+        throw new Error("That photo is too large to store and send from the phone, even after resizing. Try a smaller photo.");
       return Core.normalizeAttachment({ id: Core.uid("att"), kind, name: file.name,
         mime: "image/jpeg", size: file.size, dataUrl });
     } finally { URL.revokeObjectURL(url); }
@@ -581,10 +743,11 @@
     els.pending.hidden = !pendingAttachments.length;
     els.pending.innerHTML = pendingAttachments.map((a, i) =>
       `<span class="pending-chip">${a.kind === "image" ? `<img src="${esc(a.dataUrl)}" alt="">` : "<strong>" + (a.kind === "pdf" ? "PDF" : "Doc") + "</strong>"}
-       <span class="nm">${esc(a.name)}</span>
+       <span class="nm">${esc(a.name)}${a.truncated ? " · truncated" : ""}</span>
        <button type="button" data-rm="${i}" aria-label="Remove ${esc(a.name)}">✕</button></span>`).join("");
     els.pending.querySelectorAll("[data-rm]").forEach((b) => b.addEventListener("click", () => {
       pendingAttachments.splice(Number(b.dataset.rm), 1);
+      if (!pendingAttachments.length) pendingForConvId = null;
       renderPending(); updateSend();
     }));
   }
@@ -644,6 +807,15 @@
     const text = els.input.value.trim();
     if ((!text && !pendingAttachments.length) || streaming) return;
     const conv = ensureConv();
+    if (pendingAttachments.length && pendingForConvId !== null &&
+        pendingForConvId !== "" && pendingForConvId !== conv.id) {
+      clearPending(true);
+      return;
+    }
+    if (conv.messages.length >= Core.LIMITS.messagesPerChat - 1) {
+      toast("This chat is full (" + Core.LIMITS.messagesPerChat + " messages). Start a new chat to continue.");
+      return;
+    }
     const msg = Core.normalizeMessage({ id: Core.uid("msg"), role: "user",
       content: text || "Please look at the attached file.", ts: Date.now(),
       attachments: pendingAttachments });
@@ -651,7 +823,7 @@
     if (conv.messages.filter((m) => m.role === "user").length === 1)
       conv.title = Core.titleFromMessage(text, pendingAttachments);
     conv.updatedAt = Date.now();
-    pendingAttachments = []; renderPending();
+    pendingAttachments = []; pendingForConvId = null; renderPending();
     els.input.value = ""; autosize();
     save(true); renderAll();
     runReply(conv);
@@ -708,36 +880,55 @@
         if (!bubble) { renderMessages(true); return; }
         const nearBottom = els.messages.scrollHeight - els.messages.scrollTop -
           els.messages.clientHeight < 220;
-        bubble.innerHTML = Core.renderMarkdown(assistant.content) +
+        bubble.innerHTML = reasoningHtml(assistant) + Core.renderMarkdown(assistant.content) +
           '<span class="cursor-blink"></span>';
         if (nearBottom) els.messages.scrollTop = els.messages.scrollHeight;
       });
     };
-    const onChunk = (chunk) => {
-      if (httpStatus && httpStatus >= 400) { rawErrorBody += chunk; return; }
-      for (const ev of parser.push(chunk)) {
-        if (ev.error) streamError = ev.error;
-        if (ev.text) { assistant.content += ev.text; paint(); }
+    /* Streamed text is capped at the stored-message ceiling with a
+       visible truncated flag, never unbounded in memory/storage. */
+    const applyEvent = (ev) => {
+      if (ev.error) streamError = ev.error;
+      if (ev.reasoning) {
+        const capped = Core.capStreamText(assistant.reasoning || "", ev.reasoning,
+          Core.LIMITS.reasoningChars);
+        assistant.reasoning = capped.text;
+        if (capped.truncated) assistant.reasoningTruncated = true;
+        paint();
       }
+      if (ev.text) {
+        const capped = Core.capStreamText(assistant.content, ev.text,
+          Core.LIMITS.messageChars);
+        assistant.content = capped.text;
+        if (capped.truncated) assistant.truncated = true;
+        paint();
+      }
+    };
+    const onChunk = (chunk) => {
+      if (httpStatus && httpStatus >= 400) {
+        if (rawErrorBody.length < 200000) rawErrorBody += chunk;
+        return;
+      }
+      for (const ev of parser.push(chunk)) applyEvent(ev);
     };
     try {
       /* Native bridge reports status before body; fetch path sets it after,
          so error bodies are detected by status in both paths below. */
       const result = await transport(req, onChunk, (s) => { httpStatus = s; }, run);
       httpStatus = result.status || httpStatus;
-      for (const ev of parser.end()) {
-        if (ev.error) streamError = ev.error;
-        if (ev.text) assistant.content += ev.text;
-      }
+      for (const ev of parser.end()) applyEvent(ev);
       if (httpStatus >= 400) {
         assistant.error = Core.friendlyError(httpStatus, rawErrorBody || assistant.content, knownKeys());
         if (!rawErrorBody) assistant.content = "";
-      } else if (streamError && !assistant.content) {
+      } else if (streamError) {
+        /* Partial reply plus the error: never hide either one. */
         assistant.error = Core.redactSecrets(streamError, knownKeys());
-      } else if (!assistant.content && !run.stopped) {
+      } else if (!assistant.content && !assistant.reasoning && !run.stopped) {
         assistant.error = "The provider returned an empty reply. Try again, or check the model name.";
       }
-      if (trimmed && assistant.content) toast("Older messages were left out to fit the request size.");
+      if (assistant.truncated)
+        toast("The reply was truncated at the " + Core.LIMITS.messageChars + "-character limit.");
+      else if (trimmed && assistant.content) toast("Older messages were left out to fit the request size.");
     } catch (e) {
       if (run.stopped) {
         if (!assistant.content) assistant.error = "Stopped.";
@@ -796,17 +987,17 @@
     const tabs = Core.PROVIDER_IDS.map((id) =>
       `<button type="button" class="tab" role="tab" data-provider="${id}" aria-selected="${id === s.provider}">${Core.PROVIDERS[id].label}</button>`).join("");
     openSheet("Settings & API key", `
-      <p class="muted">ChatForge uses your own API key. It is stored only in this app on your phone and sent only to the provider you choose.</p>
+      <p class="muted">ChatForge uses your own API key. It is stored only in this app on your phone and sent only to the provider you choose. Settings save automatically as you type.</p>
       <div class="tabs" role="tablist" aria-label="Provider">${tabs}</div>
       <div id="providerForm"></div>
       <h3>Replies</h3>
       <div class="field"><label for="sysPrompt">System prompt (optional)</label>
-        <textarea id="sysPrompt" lang="en" dir="ltr" maxlength="8000" placeholder="Example: Answer briefly and clearly.">${esc(s.systemPrompt)}</textarea></div>
+        <textarea id="sysPrompt" data-autosave="1" lang="en" dir="ltr" maxlength="8000" placeholder="Example: Answer briefly and clearly.">${esc(s.systemPrompt)}</textarea></div>
       <div class="field"><label for="tempRange">Temperature: <span id="tempVal">${s.temperature.toFixed(2)}</span></label>
-        <input id="tempRange" type="range" min="0" max="2" step="0.05" value="${s.temperature}" lang="en" dir="ltr">
+        <input id="tempRange" data-autosave="1" type="range" min="0" max="2" step="0.05" value="${s.temperature}" lang="en" dir="ltr">
         <p class="hint">Lower is steadier; higher is more varied.</p></div>
       <div class="field"><label for="maxTokens">Max reply length (tokens)</label>
-        <input id="maxTokens" type="number" lang="en" dir="ltr" inputmode="numeric" min="64" max="65536" step="64" value="${s.maxTokens}"></div>
+        <input id="maxTokens" data-autosave="1" type="number" lang="en" dir="ltr" inputmode="numeric" min="64" max="65536" step="64" value="${s.maxTokens}"></div>
       <h3>App lock</h3>
       <div id="lockSettings"></div>
       <h3>Backup</h3>
@@ -829,17 +1020,17 @@
           <p class="muted">${esc(p.note)}</p>
           <div class="field"><label for="apiKey">${esc(p.keyHint)}${p.needsKey ? "" : " (optional)"}</label>
             <div class="key-row">
-              <input id="apiKey" type="password" lang="en" dir="ltr" autocomplete="off" spellcheck="false"
+              <input id="apiKey" data-autosave="1" type="password" lang="en" dir="ltr" autocomplete="off" spellcheck="false"
                 placeholder="${p.needsKey ? "Paste your API key" : "Leave empty for local Ollama"}" value="${esc(cfg.apiKey)}">
               <button class="ghost-btn" id="showKey" type="button">Show</button>
             </div>
             <p class="hint">Stored only on this phone. Never share your key.</p></div>
           <div class="field"><label for="baseUrl">Base URL</label>
-            <input id="baseUrl" type="text" lang="en" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(cfg.baseUrl)}" ${p.preset ? "readonly" : ""}>
+            <input id="baseUrl" data-autosave="1" type="text" lang="en" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(cfg.baseUrl)}" ${p.preset ? "readonly" : ""}>
             <p class="hint">${p.preset ? "Official OpenAI address (preset). Use OpenAI-compatible for a custom server." : "HTTPS for public providers. Plain HTTP only for localhost or your home network."}</p></div>
           <div class="field"><label for="modelName">Model</label>
             <div class="key-row">
-              <input id="modelName" type="text" lang="en" dir="ltr" autocomplete="off" spellcheck="false" list="modelList" value="${esc(cfg.model)}">
+              <input id="modelName" data-autosave="1" type="text" lang="en" dir="ltr" autocomplete="off" spellcheck="false" list="modelList" value="${esc(cfg.model)}">
               <button class="ghost-btn" id="loadModels" type="button">Load models</button>
             </div><datalist id="modelList"></datalist></div>
           <div class="btn-row"><button class="primary-btn" id="testBtn" type="button">Test connection</button></div>`;
@@ -903,13 +1094,13 @@
         const box = root.querySelector("#lockSettings");
         const autoOptions = [[0, "When app is hidden"], [1, "After 1 minute"],
           [5, "After 5 minutes"], [15, "After 15 minutes"], [-1, "Only on launch"]];
-        const autoSelect = (value) => '<select id="autoLock">' + autoOptions.map(([v, label]) =>
+        const autoSelect = (value) => '<select id="autoLock" data-autosave="1">' + autoOptions.map(([v, label]) =>
           '<option value="' + v + '"' + (value === v ? " selected" : "") + ">" + label + "</option>").join("") + "</select>";
         if (!lockEnvelope) {
           box.innerHTML = `
             <p class="muted">Protect chats and API keys with a PIN or password. Stored data is encrypted on this phone. There is no recovery if you forget it.</p>
             <div class="field"><label for="lockKind">Lock type</label>
-              <select id="lockKind"><option value="pin">PIN (4–8 digits)</option>
+              <select id="lockKind"><option value="pin">PIN (6–8 digits)</option>
               <option value="password">Password (8+ characters)</option></select></div>
             <div class="field"><label for="lockNew">New PIN or password</label>
               <input id="lockNew" type="password" lang="en" dir="ltr" autocomplete="new-password"></div>
@@ -918,6 +1109,10 @@
             <div class="field"><label for="autoLock">Auto-lock</label>${autoSelect(5)}</div>
             <div class="btn-row"><button class="primary-btn" id="enableLock" type="button">Turn on app lock</button></div>`;
           box.querySelector("#enableLock").addEventListener("click", async () => {
+            if (storageBlocked) {
+              setStatus("Saved lock data is damaged and was preserved, so it will not be overwritten. Delete all data below to start over.", "bad");
+              return;
+            }
             const kind = box.querySelector("#lockKind").value;
             const secret = box.querySelector("#lockNew").value;
             const check = Core.validateLockSecret(secret, kind);
@@ -926,13 +1121,30 @@
               setStatus("The confirmation does not match.", "bad"); return;
             }
             try {
+              /* Fit the encrypted ceiling before creating the envelope
+                 (on a clone), then write first and assign in memory
+                 only after setItem succeeds: no half-lock. */
+              const candidate = JSON.parse(JSON.stringify(state));
+              const strippedIds = [];
+              const stripped = Core.fitStateToPersistedCeiling(candidate,
+                Math.floor(Core.LIMITS.persistedStateChars * 0.72), strippedIds);
               const created = await Core.createLockEnvelope(check.value, kind,
-                JSON.stringify(state), Number(box.querySelector("#autoLock").value));
+                JSON.stringify(candidate), Number(box.querySelector("#autoLock").value));
+              const text = JSON.stringify(created.envelope);
+              localStorage.setItem(STORE_KEY, text);
               lockEnvelope = created.envelope; lockKey = created.key;
-              localStorage.setItem(STORE_KEY, JSON.stringify(lockEnvelope));
+              lastPersisted = text;
+              commitStripped(strippedIds);
               els.lockNowBtn.hidden = false; scheduleAutoLock(); renderLockSettings();
-              setStatus("App lock is on. Chats and keys are encrypted on this phone.", "ok");
-            } catch (e) { setStatus(e.message || "Could not turn on app lock.", "bad"); }
+              setStatus("App lock is on. Chats and keys are encrypted on this phone." +
+                (stripped ? " " + stripped + " oldest attachment cop" +
+                  (stripped === 1 ? "y was" : "ies were") +
+                  " removed to fit encrypted storage." : ""), "ok");
+            } catch (e) {
+              setStatus(isQuotaError(e)
+                ? "Storage is full, so app lock was not turned on and nothing changed. Export a backup and delete old chats or attachments, then try again."
+                : (e.message || "Could not turn on app lock."), "bad");
+            }
           });
           return;
         }
@@ -942,7 +1154,7 @@
           <div class="field"><label for="lockCurrent">Current PIN or password</label>
             <input id="lockCurrent" type="password" lang="en" dir="ltr" autocomplete="current-password"></div>
           <div class="field"><label for="lockKind">New lock type</label>
-            <select id="lockKind"><option value="pin">PIN (4–8 digits)</option>
+            <select id="lockKind"><option value="pin">PIN (6–8 digits)</option>
             <option value="password">Password (8+ characters)</option></select></div>
           <div class="field"><label for="lockNew">New PIN or password (for change)</label>
             <input id="lockNew" type="password" lang="en" dir="ltr" autocomplete="new-password"></div>
@@ -954,10 +1166,20 @@
             <button class="ghost-btn danger" id="disableLock" type="button">Turn off</button>
           </div>`;
         box.querySelector("#lockKind").value = lockEnvelope.kind;
-        box.querySelector("#autoLock").addEventListener("change", async (ev) => {
-          lockEnvelope.autoLockMinutes = Number(ev.target.value);
-          await save(true); scheduleAutoLock();
-          setStatus("Auto-lock updated.", "ok");
+        box.querySelector("#autoLock").addEventListener("change", (ev) => {
+          const next = { ...lockEnvelope, autoLockMinutes: Number(ev.target.value) };
+          try {
+            const text = JSON.stringify(next);
+            localStorage.setItem(STORE_KEY, text);
+            lockEnvelope = next; lastPersisted = text;
+            scheduleAutoLock();
+            setStatus("Auto-lock updated.", "ok");
+          } catch (e) {
+            ev.target.value = String(lockEnvelope.autoLockMinutes);
+            setStatus(isQuotaError(e)
+              ? "Storage is full, so auto-lock was not changed."
+              : "Auto-lock could not be saved.", "bad");
+          }
         });
         box.querySelector("#lockNowSettings").addEventListener("click", () => { closeSheet(true); lockNow(); });
         const verifyCurrent = async () => {
@@ -975,21 +1197,45 @@
             if (secret !== box.querySelector("#lockConfirm").value) {
               setStatus("The confirmation does not match.", "bad"); return;
             }
+            const candidate = JSON.parse(JSON.stringify(state));
+            const strippedIds = [];
+            const stripped = Core.fitStateToPersistedCeiling(candidate,
+              Math.floor(Core.LIMITS.persistedStateChars * 0.72), strippedIds);
             const created = await Core.createLockEnvelope(check.value, kind,
-              JSON.stringify(state), lockEnvelope.autoLockMinutes);
+              JSON.stringify(candidate), lockEnvelope.autoLockMinutes);
+            const text = JSON.stringify(created.envelope);
+            localStorage.setItem(STORE_KEY, text);
             lockEnvelope = created.envelope; lockKey = created.key;
-            localStorage.setItem(STORE_KEY, JSON.stringify(lockEnvelope));
-            renderLockSettings(); setStatus("App lock changed.", "ok");
-          } catch (e) { setStatus(e.message || "Current secret is incorrect.", "bad"); }
+            lastPersisted = text;
+            commitStripped(strippedIds);
+            renderLockSettings();
+            setStatus("App lock changed." +
+              (stripped ? " " + stripped + " oldest attachment cop" +
+                (stripped === 1 ? "y was" : "ies were") +
+                " removed to fit encrypted storage." : ""), "ok");
+          } catch (e) {
+            setStatus(isQuotaError(e)
+              ? "Storage is full, so the app lock was not changed and the current PIN or password still works. Export a backup and delete old chats or attachments, then try again."
+              : (e.message || "Current secret is incorrect."), "bad");
+          }
         });
         box.querySelector("#disableLock").addEventListener("click", async () => {
+          try { await verifyCurrent(); }
+          catch (e) { setStatus(e.message || "Current secret is incorrect.", "bad"); return; }
           try {
-            await verifyCurrent();
-            lockEnvelope = null; lockKey = null;
-            localStorage.setItem(STORE_KEY, JSON.stringify(state));
+            /* Write the plain state first; only then drop the lock in
+               memory. A full storage must leave the lock on, in both
+               storage and memory, with a distinct message. */
+            const text = JSON.stringify(state);
+            localStorage.setItem(STORE_KEY, text);
+            lockEnvelope = null; lockKey = null; lastPersisted = text;
             els.lockNowBtn.hidden = true; clearTimeout(autoLockTimer);
             renderLockSettings(); setStatus("App lock is off.", "ok");
-          } catch (e) { setStatus(e.message || "Current secret is incorrect.", "bad"); }
+          } catch (e) {
+            setStatus(isQuotaError(e)
+              ? "Storage is full, so app lock is still on and nothing changed. Export a backup and delete old chats or attachments, then try again."
+              : "App lock could not be turned off, so it is still on.", "bad");
+          }
         });
       };
       renderLockSettings();
@@ -1011,40 +1257,70 @@
         if (Number.isFinite(v)) { state.settings.maxTokens = Math.min(65536, Math.max(64, Math.round(v))); save(); }
       });
       root.querySelector("#exportBtn").addEventListener("click", () => {
-        download("chatforge-backup", ".json", Core.exportState(state), "application/json");
-        setStatus("Backup exported. It contains no API keys.", "ok");
+        const messages = state.conversations.reduce((n, c) => n + c.messages.length, 0);
+        download("chatforge-backup", ".json", Core.exportState(state), "application/json",
+          "Backup exported: " + state.conversations.length + " chats, " + messages +
+          " messages. It contains no API keys.");
       });
       const importFile = root.querySelector("#importFile");
       root.querySelector("#importBtn").addEventListener("click", () => importFile.click());
       importFile.addEventListener("change", async () => {
         const file = importFile.files[0]; importFile.value = "";
         if (!file) return;
-        const parsed = Core.parseImport(await file.text());
+        if (streaming) {
+          setStatus("A reply is still streaming. Stop it first, then import the backup.", "bad");
+          return;
+        }
+        if (file.size > Core.MAX_BACKUP_CHARS) {
+          setStatus("That backup file is too large (limit " + Math.round(Core.MAX_BACKUP_CHARS / 1000000) + " MB).", "bad"); return;
+        }
+        let text;
+        try { text = await file.text(); }
+        catch (err) { setStatus("Could not read that file.", "bad"); return; }
+        const parsed = Core.parseImport(text);
         if (!parsed.ok) { setStatus(parsed.error, "bad"); return; }
+        if (lockEnvelope) parsed.summary.attachmentsDropped += Core.fitStateToPersistedCeiling(parsed.state, Math.floor(Core.LIMITS.persistedStateChars * 0.72));
+        const dropped = [];
+        if (parsed.summary.conversationsDropped) dropped.push(parsed.summary.conversationsDropped + " chats over the " + Core.LIMITS.conversations + "-chat limit");
+        if (parsed.summary.foldersDropped) dropped.push(parsed.summary.foldersDropped + " folders over the limit");
+        if (parsed.summary.messagesDropped) dropped.push(parsed.summary.messagesDropped + " oldest messages over the per-chat limit");
+        if (parsed.summary.attachmentsDropped) dropped.push(parsed.summary.attachmentsDropped + " attachment copies that do not fit on this phone");
         confirmSheet("Import backup?",
           "Replace current chats with " + parsed.summary.conversations + " chats (" +
-          parsed.summary.messages + " messages)? Your API keys and provider addresses on this phone are kept; a backup cannot change them.",
+          parsed.summary.messages + " messages, " + parsed.summary.folders + " folders)? " +
+          "Settings, API keys, and provider addresses on this phone are kept; a backup cannot change them." +
+          (dropped.length ? " Not imported: " + dropped.join(", ") + "." : ""),
           "Import", () => {
-            const kept = {};
-            for (const id of Core.PROVIDER_IDS)
-              kept[id] = { apiKey: state.settings.providers[id].apiKey,
-                           baseUrl: state.settings.providers[id].baseUrl };
+            if (streaming) { toast("A reply is still streaming. Stop it first, then import the backup."); return; }
+            if (storageBlocked) { toast("Saved lock data is damaged and was preserved, so the backup was not imported. Delete all data in Settings to start over."); return; }
+            clearPending(true);
+            /* Only folders + conversations come from the backup; every
+               setting on this phone (provider, model, system prompt,
+               temperature, keys, addresses) stays exactly as it is. */
+            const keptSettings = state.settings;
             state = parsed.state;
-            for (const id of Core.PROVIDER_IDS) {
-              state.settings.providers[id].apiKey = kept[id].apiKey;
-              state.settings.providers[id].baseUrl = kept[id].baseUrl;
-            }
+            state.settings = keptSettings;
             selectedFolder = "all"; save(true); renderAll(); toast("Backup imported.");
           });
       });
       root.querySelector("#wipeBtn").addEventListener("click", () => {
+        if (streaming) {
+          setStatus("A reply is still streaming. Stop it first, then delete all data.", "bad");
+          return;
+        }
         confirmSheet("Delete everything?",
           "All chats, attachments, settings, and API keys in ChatForge on this phone will be deleted. This cannot be undone.",
           "Delete all", () => {
+            if (streaming) { toast("A reply is still streaming. Stop it first, then delete all data."); return; }
             state = Core.defaultState(); lockEnvelope = null; lockKey = null;
             els.lockNowBtn.hidden = true;
-            pendingAttachments = []; renderPending();
-            try { localStorage.removeItem(STORE_KEY); } catch (e) {}
+            pendingAttachments = []; pendingForConvId = null; renderPending();
+            try {
+              localStorage.removeItem(STORE_KEY);
+              localStorage.removeItem(STORE_KEY + ".corrupt");
+              localStorage.removeItem(STORE_KEY + ".tmp");
+            } catch (e) {}
+            storageBlocked = false; storageConflict = false; conflictWarned = false;
             save(true); renderAll(); toast("All ChatForge data deleted.");
           });
       });
@@ -1074,10 +1350,14 @@
 
   /* ---------------- Wiring ---------------- */
   function newChat() {
+    if (state.conversations.length >= Core.LIMITS.conversations) {
+      toast("Chat limit reached (" + Core.LIMITS.conversations + "). Export a backup and delete old chats first.");
+      return;
+    }
     const conv = Core.newConversation(Date.now(), selectedFolder !== "all" && selectedFolder !== "unfiled" ? selectedFolder : "");
     state.conversations.unshift(conv);
     state.activeId = conv.id;
-    pendingAttachments = []; renderPending();
+    clearPending(true);
     save(true); renderAll(); closeDrawer();
     els.input.focus();
   }
@@ -1099,6 +1379,104 @@
     }
   });
   window.addEventListener("pagehide", () => save(true));
+  /* Another tab changed the data: adopt it instead of silently
+     overwriting it on the next save — including when the app lock is
+     on. A locked tab adopts the newest envelope; an unlocked locked
+     tab re-decrypts with its key; if the other tab changed the lock
+     secret (decrypt fails) this tab stops saving rather than
+     clobbering the other tab's encrypted data. */
+  window.addEventListener("storage", async (ev) => {
+    if (ev.key !== STORE_KEY) return;
+    if (!ev.newValue || ev.newValue === lastPersisted) return;
+    if (streaming) {
+      storageConflict = true; conflictWarned = false;
+      toast("Chats changed in another tab while a reply is streaming, so this tab will not overwrite them. Reload ChatForge after the reply.");
+      return;
+    }
+    let parsed;
+    try { parsed = JSON.parse(ev.newValue); }
+    catch (e) { return; /* unreadable external write: keep current state */ }
+    if (Core.looksLikeLockEnvelope(parsed) && !Core.isLockEnvelope(parsed)) {
+      storageConflict = true; conflictWarned = false;
+      toast("Saved lock data from another tab is damaged, so this tab will not overwrite it. Reload ChatForge.");
+      return;
+    }
+    if (Core.isLockEnvelope(parsed)) {
+      if (locked || !lockKey) {
+        const sameData = lockEnvelope && lockEnvelope.iv === parsed.iv &&
+          lockEnvelope.data === parsed.data;
+        lockEnvelope = parsed; lastPersisted = ev.newValue;
+        storageBlocked = false;
+        els.lockNowBtn.hidden = false;
+        if (!locked) {
+          /* Lock was turned on in another tab: lock this tab too
+             instead of overwriting the envelope with plain state. */
+          state = Core.defaultState();
+          pendingAttachments = []; pendingForConvId = null; renderPending();
+          els.chatList.innerHTML = ""; els.folderBar.innerHTML = "";
+          els.messages.innerHTML = ""; els.input.value = "";
+          showLock();
+          toast("App lock was turned on in another tab.");
+        } else if (!sameData) {
+          const kindChanged = els.lockSecret.inputMode !==
+            (parsed.kind === "pin" ? "numeric" : "text");
+          if (kindChanged) showLock();
+          els.lockError.textContent =
+            "Chats were updated in another tab. Unlock to see the latest.";
+        }
+        return;
+      }
+      /* Unlocked with a key: block saves while decrypting so a local
+         save cannot race ahead of the adoption. */
+      storageConflict = true;
+      try {
+        const plain = await Core.decryptWithKey(lockKey, parsed);
+        if (ev.newValue !== lastPersisted && storageConflict) {
+          const report = {};
+          const adopted = Core.normalizeState(JSON.parse(plain), report);
+          const changed = JSON.stringify(adopted) !== JSON.stringify(state);
+          state = adopted;
+          lockEnvelope = parsed; lastPersisted = ev.newValue;
+          storageConflict = false; conflictWarned = false; storageBlocked = false;
+          if (!state.conversations.length) ensureConv();
+          if (pendingAttachments.length &&
+              !state.conversations.some((c) => c.id === pendingForConvId))
+            clearPending(true);
+          renderAll(); updateSend();
+          if (changed) toast("Chats were updated in another tab.");
+          const dropText = dropReportText(report);
+          if (dropText) toast(dropText);
+        }
+      } catch (e) {
+        /* Different lock secret in the other tab: never overwrite. */
+        conflictWarned = false;
+        toast("The app lock was changed in another tab, so this tab will not overwrite its data. Reload ChatForge and unlock there.");
+      }
+      return;
+    }
+    /* Plain state from another tab. */
+    if (locked) {
+      els.lockError.textContent =
+        "App lock was turned off in another tab. Reload ChatForge to continue.";
+      return;
+    }
+    const wasLocked = !!lockEnvelope;
+    const report = {};
+    state = Core.normalizeState(parsed, report);
+    lockEnvelope = null; lockKey = null;
+    els.lockNowBtn.hidden = true; clearTimeout(autoLockTimer);
+    lastPersisted = ev.newValue;
+    storageConflict = false; conflictWarned = false; storageBlocked = false;
+    if (!state.conversations.length) ensureConv();
+    if (pendingAttachments.length &&
+        !state.conversations.some((c) => c.id === pendingForConvId))
+      clearPending(true);
+    renderAll(); updateSend();
+    toast(wasLocked ? "App lock was turned off in another tab."
+      : "Chats were updated in another tab.");
+    const dropText = dropReportText(report);
+    if (dropText) toast(dropText);
+  });
   const initial = load();
   if (initial.envelope) {
     lockEnvelope = initial.envelope;
@@ -1108,6 +1486,14 @@
     state = initial.state;
     if (!state.conversations.length) ensureConv();
     renderAll(); autosize(); updateSend();
+    if (initial.damagedLock)
+      toast("Saved lock data is damaged, so ChatForge did not overwrite it. A copy was kept on this phone; delete all data in Settings to start over.");
+    else if (corruptRecovered)
+      toast("Saved data could not be read, so ChatForge started fresh. A copy of the unreadable data was kept on this phone.");
+    else {
+      const dropText = dropReportText(loadReport);
+      if (dropText) toast(dropText);
+    }
   }
 
   /* ---- Back law (2026-12-17) ----
@@ -1136,6 +1522,9 @@
       if (["search","file","hidden","range","color","button","submit","reset"].indexOf(t) >= 0) return true;
       if (/search/i.test(el.id || "") || /search/i.test(el.className || "")) return true;
       if (CFG.exclude && el.closest(CFG.exclude)) return true;
+      /* Settings autosave as typed, so they are never unsaved edits
+         that a Discard prompt could falsely claim to throw away. */
+      if (el.dataset && el.dataset.autosave) return true;
       return false;
     }
     function val(el) {
@@ -1218,6 +1607,7 @@
       return "handled";
     }
     window.__arjRootExit = rootExit;
+    window.__arjForceCloseLayer = function () { closeSheet(true); closeDrawer(); panelOpen = false; };
     window.__arjBack = function () {
       if (dialog) { closeDialog(); return "handled"; }
       var layerDirty = dirtyEls().filter(inLayer);

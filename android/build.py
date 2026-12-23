@@ -58,6 +58,10 @@ def main():
         assert src.exists(), src
         shutil.copy2(src, stage / name)
     assert (stage / "index.html").exists()
+    # Staged assets must be byte-identical to current source: a stale
+    # staged copy must never ship (MiniMax round 1, C1).
+    for name in ASSETS:
+        assert sha256(stage / name) == sha256(APP / name), ("stale staged asset", name)
 
     run([BT / "aapt2", "compile", "--dir", APP / "android" / "res",
          "-o", work / "res.zip"])
@@ -118,6 +122,10 @@ def main():
         shipped = sorted(n[7:] for n in z.namelist()
                          if n.startswith("assets/") and not n.endswith("/"))
     assert shipped == sorted(ASSETS), shipped
+    with zipfile.ZipFile(dest) as z:
+        for name in ASSETS:
+            digest = hashlib.sha256(z.read("assets/" + name)).hexdigest()
+            assert digest == sha256(APP / name), ("shipped asset differs from source", name)
 
     notes = out_dir / "RELEASE_NOTES.md"
     notes.write_text(

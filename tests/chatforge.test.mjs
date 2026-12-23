@@ -350,7 +350,8 @@ test("folders: normalize, counts, filter, export/import, orphan cleanup", () => 
 
 test("app lock crypto: PIN/password envelope, wrong secret fails, no plaintext", async () => {
   assert.equal(Core.validateLockSecret("1234", "pin").ok, false);
-  assert.equal(Core.validateLockSecret("2468", "pin").ok, true);
+  assert.equal(Core.validateLockSecret("2468", "pin").ok, false, "new PINs need 6+ digits");
+  assert.equal(Core.validateLockSecret("246810", "pin").ok, true);
   assert.equal(Core.validateLockSecret("short", "password").ok, false);
   const plain = JSON.stringify({ secretChat: "private words", apiKey: "test-key-123" });
   const created = await Core.createLockEnvelope("2468", "pin", plain, 5);

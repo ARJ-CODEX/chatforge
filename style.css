@@ -336,3 +336,6 @@ input[type=range]{width:100%;accent-color:var(--gold);min-height:44px}
 #lockError{min-height:24px;color:#ff8296!important;margin:12px 0 2px;font-size:14.5px}
 .lock-forgot{border:0;background:transparent;color:var(--muted);min-height:44px;padding:8px 12px;text-decoration:underline}
 .lock-forgot:hover{color:#ff8296}
+.reasoning{margin:0 0 10px;border:1px solid var(--line);border-radius:12px;padding:8px 12px;background:rgba(255,255,255,.03)}
+.reasoning summary{cursor:pointer;color:var(--muted);font-size:.92em;min-height:32px;display:flex;align-items:center}
+.reasoning p{margin:6px 0}

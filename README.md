@@ -7,7 +7,7 @@ Official GitHub: https://github.com/ARJ-CODEX/chatforge
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.1.1 (2026-12-17)
+**Current version:** 1.1.1 (2026-12-23)
 
 **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/chatforge/releases) (tag `v1.1.1`)
 

@@ -1,6 +1,6 @@
 # ChatForge User Guide
 
-**Current version:** 1.1.1 (2026-12-17) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/chatforge/releases) (tag `v1.1.1`)
+**Current version:** 1.1.1 (2026-12-23) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/chatforge/releases) (tag `v1.1.1`)
 
 ChatForge is a light AI chat app for Android by A.R.J. It uses your own API key; there is no account and no built-in key.
 
@@ -24,11 +24,12 @@ Use **Load models** in Settings to list models your key can access, then choose 
 
 ## Attach photos and documents
 
-Tap **+** beside the message box and choose up to 5 files: photos, PDF files, or text documents (.txt, .md, .csv, .json, .log).
+Tap **+** beside the message box and choose up to 5 files: photos (up to 1.8 MB), PDF files (up to 1.8 MB), or text documents (.txt, .md, .csv, .json, .log, up to 2 MB; long documents are truncated and marked).
 
 - Photos are resized on the phone before sending, to save data and storage. The original file is not changed.
 - Text documents are sent as text. PDF files are sent to providers that accept them; Ollama cannot read PDFs in ChatForge, so attach a text document there instead.
 - Only attach files you are comfortable sending to your chosen provider.
+- Attached files belong to the current chat. Switching to another chat or starting a new chat removes unsent attachments and tells you, so a file is never sent to the wrong chat.
 
 ## Chats and history
 
@@ -47,15 +48,15 @@ Tap **+** beside the message box and choose up to 5 files: photos, PDF files, or
 
 ## App lock
 
-Open **Settings & API key → App lock** to protect ChatForge with a PIN (4–8 digits) or a password (8+ characters). When app lock is on, stored chats and API keys are encrypted on the phone, ChatForge asks for the PIN or password on launch, and it can auto-lock when hidden or after 1, 5, or 15 minutes. Use **Lock now** in the menu any time.
+Open **Settings & API key → App lock** to protect ChatForge with a PIN (6–8 digits; a shorter PIN set in an older version still unlocks) or a password (8+ characters). When app lock is on, stored chats and API keys are encrypted on the phone, ChatForge asks for the PIN or password on launch, and it can auto-lock when hidden or after 1, 5, or 15 minutes. Use **Lock now** in the menu any time.
 
 There is no recovery if you forget the PIN or password. The only option is erasing the locked data. Export a backup before turning app lock on if you want a separate copy; backups never contain API keys.
 
 ## Your data and key safety
 
 - Your API key and chats stay in this app's private storage on your phone. ChatForge sends them only to the provider address you configured.
-- Backups exported from Settings never contain API keys or provider addresses. Importing a backup keeps the keys and provider addresses already on this phone; a backup cannot redirect your key to another server.
-- Plain HTTP is allowed only to localhost or your home network (for Ollama). Public providers must use HTTPS.
+- Backups exported from Settings never contain API keys or provider addresses. Importing a backup replaces chats and folders only: settings, keys, and provider addresses on this phone are kept, so a backup cannot redirect your key to another server. Anything over the on-phone limits is reported, not silently dropped.
+- Plain HTTP is allowed only to localhost or a private home-network IP address (for Ollama); `.local` names and link-local addresses are not accepted, so use the computer's LAN IP. Public providers must use HTTPS. ChatForge blocks screenshots and hides its recent-apps preview.
 - Deleting the app deletes its chats and keys. Export a backup first if you want to keep them.
 
 ## Troubleshooting
@@ -78,4 +79,4 @@ Verified bug reporters may opt in to be credited by name and GitHub profile as d
 
 ## Back button
 
-Pressing Android Back on the main screen asks **Stay** or **Exit** before ChatForge closes. Inside the app, Back closes the open panel or returns to the previous screen immediately. Renaming a chat or folder, editing Settings, an unsent composer draft or attachments, and a streaming reply are all protected: Back asks before discarding or stopping them.
+Pressing Android Back on the main screen asks **Stay** or **Exit** before ChatForge closes. Inside the app, Back closes the open panel or returns to the previous screen immediately. Renaming a chat or folder, lock PIN or password fields, an unsent composer draft or attachments, and a streaming reply are all protected: Back asks before discarding or stopping them. Settings save automatically as you type, so there is nothing unsaved to discard there.
