@@ -1340,12 +1340,12 @@
       <ul>${Core.FEATURES.map((f) => `<li>${esc(f.label)}</li>`).join("")}</ul>
       <p>The free version is the complete chat app; nothing essential is held back.</p>
       <h3>Pro &amp; support</h3>
-      <p>No Pro checkout, sponsor page, or crypto payment gateway is configured yet, so ChatForge does not
-      pretend one exists. When A.R.J publishes those details, they will appear here.</p>
+      <p>No Pro checkout is configured yet, so ChatForge does not pretend one exists.
+      To support A.R.J, tap the coffee icon — it opens the official donate page.</p>
       <h3>Contributors</h3>
       <p>Verified bug reporters may opt in to be credited by name and GitHub profile as development
       contributors. A.R.J remains the owner; no credit is added without consent and verification.</p>
-      <p class="muted">Version 1.1.2 · Android · github.com/ARJ-CODEX/chatforge</p>`);
+      <p class="muted">Version 1.1.3 · Android</p>`);
   }
 
   /* ---------------- Wiring ---------------- */

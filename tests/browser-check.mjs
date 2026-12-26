@@ -121,8 +121,8 @@ try {
   await page.click("#modelBtn");
   await page.waitForSelector("#enableLock");
   assert.match(await page.textContent(".sheet"), /OpenAI/);
-  await page.fill("#lockNew", "2468");
-  await page.fill("#lockConfirm", "2468");
+  await page.fill("#lockNew", "246802");
+  await page.fill("#lockConfirm", "246802");
   await page.click("#enableLock");
   await page.waitForFunction(() =>
     document.querySelector("#settingsStatus")?.textContent.includes("App lock is on"),
@@ -134,13 +134,13 @@ try {
   await page.click("#lockNowSettings");
   await page.waitForSelector("#lockOverlay.show");
   assert.match(await page.textContent("#lockOverlay"), /ChatForge is locked/);
-  await page.fill("#lockSecret", "1357");
+  await page.fill("#lockSecret", "135790");
   await page.click("#lockUnlockBtn");
   await page.waitForFunction(() =>
     document.querySelector("#lockError")?.textContent.includes("Incorrect PIN"),
     null, { timeout: 10000 });
   await page.fill("#lockSecret", "");
-  for (const digit of ["2", "4", "6", "8"])
+  for (const digit of ["2", "4", "6", "8", "0", "2"])
     await page.click(`#lockKeypad [data-key="${digit}"]`);
   await page.click("#lockUnlockBtn");
   await page.waitForFunction(() =>
@@ -148,7 +148,7 @@ try {
   assert.match(await page.textContent("body"), /I read your document\./);
   await page.reload({ waitUntil: "load" });
   await page.waitForSelector("#lockOverlay.show");
-  await page.fill("#lockSecret", "2468");
+  await page.fill("#lockSecret", "246802");
   await page.click("#lockUnlockBtn");
   await page.waitForFunction(() =>
     document.querySelector("#lockOverlay")?.hidden === true, null, { timeout: 10000 });

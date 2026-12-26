@@ -46,7 +46,7 @@
       note: "Chat with a model running on your own computer or home network. Use your computer's LAN address, for example http://192.168.1.10:11434." })
   });
   const PROVIDER_IDS = Object.keys(PROVIDERS);
-  const SUPPORT_CONFIG = Object.freeze({ checkoutUrl: "", sponsorUrl: "",
+  const SUPPORT_CONFIG = Object.freeze({ checkoutUrl: "", sponsorUrl: "https://arj-donate.pages.dev",
     crypto: Object.freeze({ enabled: false, provider: "", wallets: Object.freeze([]) }) });
   const FEATURES = Object.freeze([
     { id: "chat", tier: "free", label: "Streaming chat with your own API key" },

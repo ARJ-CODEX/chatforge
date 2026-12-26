@@ -139,14 +139,14 @@ test("hostile stored state is normalized, capped, deduplicated", () => {
     settings: { provider: "evil", temperature: 99, maxTokens: 1,
       providers: { openai: { baseUrl: 42, model: "x".repeat(999), apiKey: "k" } } },
     conversations: [
-      { id: "a", title: "<script>", messages: [
+      { id: "a", title: "<script>", updatedAt: 2000, messages: [
         { id: "m1", role: "user", content: "hi", attachments: [
           { kind: "image", name: "x", dataUrl: "javascript:alert(1)" },
           { kind: "evil", name: "y" } ] },
         { id: "m1", role: "user", content: "dup" },
         { id: "m2", role: "system", content: "inject" },
         { id: "m3", role: "assistant", content: "" } ] },
-      { id: "a", title: "dup chat", messages: [] }, null, "junk" ],
+      { id: "a", title: "dup chat", updatedAt: 1000, messages: [] }, null, "junk" ],
     activeId: "ghost"
   });
   assert.equal(s.settings.provider, "openai");
@@ -331,21 +331,22 @@ test("OpenAI preset separate from compatible; legacy custom server migrates", ()
 
 test("folders: normalize, counts, filter, export/import, orphan cleanup", () => {
   const state = Core.normalizeState({
-    folders: [{ id: "work", name: "Work" }, { id: "work", name: "Dup" }, { id: 'bad"><x', name: "Safe" }],
+    folders: [{ id: "work", name: "Work", updatedAt: 2000 }, { id: "work", name: "Dup", updatedAt: 1000 }, { id: 'bad"><x', name: "Safe" }],
     conversations: [
       { id: "a", title: "A", folderId: "work", messages: [msg("user", "alpha")] },
       { id: "b", title: "B", folderId: "missing", messages: [] },
       { id: "c", title: "C", messages: [] } ] });
   assert.equal(state.folders.length, 2);
-  assert.match(state.folders[1].id, /^[A-Za-z0-9_-]+$/);
-  assert.equal(state.conversations[1].folderId, "");
-  assert.deepEqual(Core.folderCounts(state), { all: 3, unfiled: 2, work: 1, [state.folders[1].id]: 0 });
+  const safeFolder = state.folders.find((f) => f.name === "Safe");
+  assert.match(safeFolder.id, /^[A-Za-z0-9_-]+$/);
+  assert.equal(state.conversations.find((c) => c.id === "b").folderId, "");
+  assert.deepEqual(Core.folderCounts(state), { all: 3, unfiled: 2, work: 1, [safeFolder.id]: 0 });
   assert.equal(Core.searchConversations(state.conversations, "", "work")[0].id, "a");
   assert.equal(Core.searchConversations(state.conversations, "", "unfiled").length, 2);
   assert.equal(Core.newConversation(1000, "work").folderId, "work");
   const parsed = Core.parseImport(Core.exportState(state));
-  assert.equal(parsed.state.folders[0].name, "Work");
-  assert.equal(parsed.state.conversations[0].folderId, "work");
+  assert.equal(parsed.state.folders.find((f) => f.id === "work").name, "Work");
+  assert.equal(parsed.state.conversations.find((c) => c.id === "a").folderId, "work");
 });
 
 test("app lock crypto: PIN/password envelope, wrong secret fails, no plaintext", async () => {
