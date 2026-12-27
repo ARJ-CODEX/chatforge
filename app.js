@@ -1334,7 +1334,7 @@
   }
   function openAbout() {
     openSheet("About & Pro", `
-      <p><strong>ChatForge</strong> is a FORGE app by <strong>A.R.J</strong> — a light AI chat app for Android.
+      <p><strong>ChatForge</strong> is a FORGE app — a light AI chat app for Android.
       Bring your own API key and chat with streaming replies, photos, and documents.</p>
       <h3>Free version</h3>
       <ul>${Core.FEATURES.map((f) => `<li>${esc(f.label)}</li>`).join("")}</ul>
@@ -1345,7 +1345,7 @@
       <h3>Contributors</h3>
       <p>Verified bug reporters may opt in to be credited by name and GitHub profile as development
       contributors. A.R.J remains the owner; no credit is added without consent and verification.</p>
-      <p class="muted">Version 1.1.3 · Android</p>`);
+      <p class="muted">Version 1.1.4 · Android</p>`);
   }
 
   /* ---------------- Wiring ---------------- */

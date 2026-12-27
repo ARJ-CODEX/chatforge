@@ -1,6 +1,6 @@
 # ChatForge User Guide
 
-**Current version:** 1.1.3 (2026-12-26) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/chatforge/releases) (tag `v1.1.3`)
+**Current version:** 1.1.4 (2026-12-27) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/chatforge/releases) (tag `v1.1.4`)
 
 ChatForge is a light AI chat app for Android by A.R.J. It uses your own API key; there is no account and no built-in key.
 
@@ -71,7 +71,7 @@ ChatForge is Android-only. It needs internet access to reach your provider, exce
 
 ## About, Pro, and contributors
 
-ChatForge is a FORGE app by A.R.J. The free version is the complete chat app. No Pro checkout is configured yet, so the app does not pretend one exists. To support A.R.J, tap the coffee icon — it opens the official donate page.
+ChatForge is a FORGE app. The free version is the complete chat app. No Pro checkout is configured yet, so the app does not pretend one exists. To support A.R.J, tap the coffee icon — it opens the official donate page.
 
 Verified bug reporters may opt in to be credited by name and GitHub profile as development contributors. A.R.J remains the owner; no credit is added without consent and verification.
 

@@ -891,7 +891,7 @@
         attachmentsDropped: (report.attachmentsDropped || 0) + strippedAttachments } };
   }
   function conversationToMarkdown(conv) {
-    const lines = ["# " + conv.title, "", "Exported from ChatForge by A.R.J · " + formatDate(conv.updatedAt), ""];
+    const lines = ["# " + conv.title, "", "Exported from ChatForge · " + formatDate(conv.updatedAt), ""];
     for (const m of conv.messages) {
       lines.push("## " + (m.role === "user" ? "You" : "Assistant") + " · " + formatDate(m.ts) + " " + formatTime(m.ts), "");
       if (m.content) lines.push(m.content, "");
